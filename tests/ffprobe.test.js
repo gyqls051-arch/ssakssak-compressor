@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 
-const { runFfprobe } = require('../electron/ffprobe');
+const { runFfprobe, terminateChild } = require('../electron/ffprobe');
 
 function makeSpawn(behavior) {
   return () => {
@@ -71,4 +71,43 @@ test('runFfprobe rejects on timeout', async () => {
     /timed out/,
   );
   assert.equal(killed, true);
+});
+
+test('M4: runFfprobe immediately aborts and kills child process when AbortSignal fires', async () => {
+  const ac = new AbortController();
+  let killed = false;
+  await assert.rejects(
+    () => runFfprobe('ffprobe', 'slow.mp4', {
+      signal: ac.signal,
+      timeoutMs: 5000,
+      spawnImpl: makeSpawn((proc) => {
+        proc.kill = () => { killed = true; };
+        setTimeout(() => ac.abort(), 20);
+      }),
+    }),
+    (err) => err && err.code === 'ABORTED' && err.cancelled === true,
+  );
+  assert.equal(killed, true);
+
+  // Already-aborted signal rejects without spawning
+  let spawned = false;
+  await assert.rejects(
+    () => runFfprobe('ffprobe', 'slow.mp4', {
+      signal: ac.signal,
+      spawnImpl: () => { spawned = true; },
+    }),
+    (err) => err && err.code === 'ABORTED' && err.cancelled === true,
+  );
+  assert.equal(spawned, false);
+});
+
+test('Minor 3: terminateChild skips already-exited processes to prevent PID reuse kills', () => {
+  let killCalled = false;
+  const exitedProc = new EventEmitter();
+  exitedProc.pid = 12345;
+  exitedProc.exitCode = 0;
+  exitedProc.signalCode = null;
+  exitedProc.kill = () => { killCalled = true; };
+  terminateChild(exitedProc);
+  assert.equal(killCalled, false);
 });

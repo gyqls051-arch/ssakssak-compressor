@@ -43,6 +43,9 @@ let adUrl = DEFAULT_AD_URL;
 let latestReleaseUrl = RELEASES_URL;
 let modalResolve = null;
 let lastFocusedBeforeModal = null;
+let fitReqSeq = 0;
+
+const TERMINAL_STATES = new Set(['완료', '용량 초과', '원본보다 큼']);
 
 const fmtMB = (n) => {
   if (!Number.isFinite(n) || n <= 0) return '0 KB';
@@ -62,42 +65,52 @@ function getSelectedPreset() {
   return presetsData.find((p) => p.key === presetSel.value) || null;
 }
 
-function evaluateFitClient(preset, info) {
+async function computeFitForItem(preset, info) {
   if (!preset || !preset.targetBytes || !info || info.error || !info.duration || info.duration <= 0) {
-    return { isTargetPreset: false, feasible: true, tight: false, warning: null };
+    return { isTargetPreset: false, feasible: true, tight: false, alreadyUnderTarget: false, warning: null, infoNote: null };
   }
-  const margin = preset.safetyMargin || 0.92;
-  const minVideoKbps = preset.minVideoKbps || 150;
-  const minAudioKbps = preset.minAudioKbps || 48;
-  const defaultAudioKbps = preset.defaultAudioKbps || 96;
-
-  const rawTotalKbps = (preset.targetBytes * 8) / info.duration / 1000;
-  const budgetTotalKbps = (preset.targetBytes * margin * 8) / info.duration / 1000;
-  let audioKbps = defaultAudioKbps;
-  if (budgetTotalKbps - defaultAudioKbps < 300) {
-    audioKbps = budgetTotalKbps - 64 >= minVideoKbps ? 64 : minAudioKbps;
+  if (typeof ssak.assessFit === 'function') {
+    try {
+      return await ssak.assessFit({
+        presetKey: preset.key,
+        durationSec: info.duration,
+        inputSize: info.size || 0,
+        inputBitrate: info.bitrate || 0,
+        inputVideoBitrate: info.videoBitrate || 0,
+        inputAudioBitrate: info.audioBitrate || 0,
+      });
+    } catch {
+      return { isTargetPreset: false, feasible: true, tight: false, alreadyUnderTarget: false, warning: null, infoNote: null };
+    }
   }
-  const rawVideoKbps = Math.floor(budgetTotalKbps - audioKbps);
-  const minTotalKbps = minVideoKbps + minAudioKbps;
-  const feasible = rawTotalKbps >= minTotalKbps && rawVideoKbps >= minVideoKbps;
-  const videoKbps = Math.max(minVideoKbps, rawVideoKbps);
-  const minPossibleBytes = Math.ceil(((minTotalKbps * 1000 * info.duration) / 8) * 1.03);
-  const tight = feasible && videoKbps < 350;
-
-  let warning = null;
-  if (!feasible) {
-    warning = `최소 예상 용량(${fmtMB(minPossibleBytes)})이 목표(${fmtMB(preset.targetBytes)})를 넘을 수 있어요. 영상 길이를 줄이거나 더 큰 프리셋을 권장합니다.`;
-  } else if (tight) {
-    warning = `목표 용량(${fmtMB(preset.targetBytes)})에 맞추기 위해 비트레이트가 크게 낮아져(${videoKbps}\u00a0kbps) 화질 저하가 생길 수 있어요.`;
-  }
-  return { isTargetPreset: true, feasible, tight, warning, videoKbps, minPossibleBytes };
+  return { isTargetPreset: false, feasible: true, tight: false, alreadyUnderTarget: false, warning: null, infoNote: null };
 }
 
-function formatErrorDetails(rawMessage, isProbe = false) {
+function stripPathForMatching(raw, filePath) {
+  let cleaned = String(raw || '');
+  if (filePath) {
+    cleaned = cleaned.split(filePath).join('<file>');
+    const base = filePath.split(/[\\/]/).pop();
+    if (base && base.length >= 2) {
+      cleaned = cleaned.split(base).join('<file>');
+    }
+  }
+  return cleaned.toLowerCase();
+}
+
+function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePath = '') {
   const raw = String(rawMessage || '').trim();
-  const low = raw.toLowerCase();
+  const low = stripPathForMatching(raw, filePath);
 
   if (isProbe) {
+    if (errorCode === 'FFPROBE_TIMEOUT' || low.includes('timed out')) {
+      return {
+        title: '영상 정보를 읽는 데 시간이 너무 오래 걸렸어요',
+        cause: '파일이 매우 크거나 디스크·네트워크 드라이브 응답이 느릴 수 있습니다.',
+        next: '로컬 드라이브로 복사한 뒤 다시 시도해 주세요.',
+        raw,
+      };
+    }
     if (low.includes('지원하지 않는 파일 형식')) {
       return {
         title: '지원하지 않는 파일 형식이에요',
@@ -114,14 +127,6 @@ function formatErrorDetails(rawMessage, isProbe = false) {
         raw,
       };
     }
-    if (low.includes('timed out')) {
-      return {
-        title: '영상 정보를 읽는 데 시간이 너무 오래 걸렸어요',
-        cause: '파일이 매우 크거나 디스크·네트워크 드라이브 응답이 느릴 수 있습니다.',
-        next: '로컬 드라이브로 복사한 뒤 다시 시도해 주세요.',
-        raw,
-      };
-    }
     return {
       title: '영상 정보를 분석하지 못했어요',
       cause: '파일이 손상되었거나 지원하지 않는 컨테이너/코덱일 수 있습니다.',
@@ -130,11 +135,19 @@ function formatErrorDetails(rawMessage, isProbe = false) {
     };
   }
 
-  if (low.includes('제한 시간을 초과') || low.includes('무응답')) {
+  if (errorCode === 'STALLED' || errorCode === 'TIMEOUT' || low.includes('제한 시간을 초과') || low.includes('무진행') || low.includes('무응답')) {
     return {
-      title: '압축 시간이 초과되어 중단했어요',
-      cause: '영상이 매우 길거나 하드웨어 인코더 응답이 멈췄을 수 있습니다.',
+      title: '압축 진행이 멈춰 중단했어요',
+      cause: '하드웨어 인코더 응답이 멈췄거나 작업 제한 시간을 초과했습니다.',
       next: '다시 시도하거나 더 짧은 구간·720p 프리셋으로 나눠 압축해 보세요.',
+      raw,
+    };
+  }
+  if (errorCode === 'NO_DURATION' || errorCode === 'NO_BITRATE' || low.includes('비트레이트 계산을 위한 영상 길이') || low.includes('비트레이트 정보가 없습니다')) {
+    return {
+      title: '영상 길이 또는 비트레이트를 확인하지 못했어요',
+      cause: '원본 파일 메타데이터가 누락되었거나 손상된 영상일 수 있습니다.',
+      next: '유튜브 1080p 또는 웹 미리보기 720p 프리셋으로 시도해 보세요.',
       raw,
     };
   }
@@ -151,14 +164,6 @@ function formatErrorDetails(rawMessage, isProbe = false) {
       title: '출력 폴더에 저장할 권한이 없어요',
       cause: '읽기 전용 폴더이거나 보호된 시스템 경로입니다.',
       next: '문서·바탕화면 등 쓰기 가능한 폴더로 원본을 옮긴 뒤 다시 시도해 주세요.',
-      raw,
-    };
-  }
-  if (low.includes('비트레이트 계산을 위한 영상 길이') || low.includes('비트레이트 정보가 없습니다')) {
-    return {
-      title: '영상 길이 또는 비트레이트를 확인하지 못했어요',
-      cause: '원본 파일 메타데이터가 누락되었거나 손상된 영상일 수 있습니다.',
-      next: '유튜브 1080p 또는 웹 미리보기 720p 프리셋으로 시도해 보세요.',
       raw,
     };
   }
@@ -196,11 +201,20 @@ function closeConfirmModal(confirmed) {
   confirmModal.hidden = true;
   const resolve = modalResolve;
   modalResolve = null;
-  if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
-    lastFocusedBeforeModal.focus();
-  }
+  const target = lastFocusedBeforeModal;
   lastFocusedBeforeModal = null;
   if (resolve) resolve(confirmed);
+
+  // Restore focus to a live, enabled element (Minor 11)
+  if (target && target.isConnected && !target.disabled && !target.hidden && target.getAttribute?.('aria-disabled') !== 'true') {
+    target.focus();
+  } else if (!go.disabled) {
+    go.focus();
+  } else if (!presetSel.disabled) {
+    presetSel.focus();
+  } else if (drop.getAttribute('aria-disabled') !== 'true') {
+    drop.focus();
+  }
 }
 
 modalStayBtn.addEventListener('click', () => closeConfirmModal(false));
@@ -223,12 +237,14 @@ document.addEventListener('keydown', (e) => {
 });
 
 function updateControls() {
-  const runnable = queue.some((q) => q.state !== '완료' && q.state !== '용량 초과');
+  const runnable = queue.some((q) => !TERMINAL_STATES.has(q.state));
   go.disabled = !queue.length || !runnable || running || !presetsData.length;
   go.textContent = running ? '압축 진행 중…' : '압축 시작';
   cancelBtn.disabled = !running;
   presetSel.disabled = running;
   clearBtn.hidden = !queue.length || running;
+  drop.setAttribute('aria-disabled', String(running));
+  drop.tabIndex = running ? -1 : 0;
 
   if (queue.length) {
     drop.classList.add('compact');
@@ -239,21 +255,24 @@ function updateControls() {
     dropTitle.textContent = '동영상 파일을 여기에 놓거나 클릭해 선택하세요';
     dropHint.textContent = 'MP4 · MKV · MOV · AVI · WEBM — 여러 개를 한꺼번에 압축할 수 있어요';
   }
-  updatePreWarnings();
+  void updatePreWarnings();
 }
 
-function updatePreWarnings() {
+async function updatePreWarnings() {
+  const seq = ++fitReqSeq;
   const preset = getSelectedPreset();
   const infeasibleNames = [];
   for (const q of queue) {
-    if (q.state === '완료' || q.state === '용량 초과') continue;
-    const fit = evaluateFitClient(preset, q.info);
+    if (TERMINAL_STATES.has(q.state)) continue;
+    const fit = await computeFitForItem(preset, q.info);
+    if (seq !== fitReqSeq) return;
     q.preFit = fit;
     if (!fit.feasible) {
       infeasibleNames.push(q.path.split(/[\\/]/).pop());
     }
     if (q.el) renderItem(q);
   }
+  if (seq !== fitReqSeq) return;
   if (infeasibleNames.length > 0 && preset?.targetBytes) {
     const first = infeasibleNames[0];
     const extra = infeasibleNames.length > 1 ? ` 외 ${infeasibleNames.length - 1}개` : '';
@@ -351,8 +370,10 @@ function renderItem(q) {
   const fileName = q.path.split(/[\\/]/).pop() || q.path;
   fname.textContent = fileName;
   fname.title = q.path;
+  bar.setAttribute('aria-label', `${fileName} 압축 진행률`);
 
-  q.el.className = 'card' + (q.state === '실패' ? ' state-err' : (q.state === '용량 초과' || (q.preFit && !q.preFit.feasible && q.state === '대기')) ? ' state-warn' : '');
+  const isWarnState = q.state === '용량 초과' || q.state === '원본보다 큼';
+  q.el.className = 'card' + (q.state === '실패' ? ' state-err' : (isWarnState || (q.preFit && !q.preFit.feasible && q.state === '대기')) ? ' state-warn' : '');
 
   // Meta text
   fmeta.textContent = '';
@@ -385,20 +406,20 @@ function renderItem(q) {
   const pct = Math.max(0, Math.min(100, q.pct || 0));
   barFill.style.width = pct + '%';
   bar.setAttribute('aria-valuenow', String(pct));
-  bar.className = 'bar' + (q.state === '완료' ? ' done' : q.state === '용량 초과' ? ' warn' : q.state === '실패' ? ' err' : '');
+  bar.className = 'bar' + (q.state === '완료' ? ' done' : isWarnState ? ' warn' : q.state === '실패' ? ' err' : '');
 
   // Badge
   badge.textContent = q.state === '진행' ? `${pct}%` : q.state;
   badge.className = 'badge' + (
     q.state === '완료' ? ' ok' :
-    q.state === '용량 초과' ? ' warn' :
+    isWarnState ? ' warn' :
     q.state === '실패' || q.state === '취소' ? ' err' :
     q.state === '진행' || q.state === '재시도' ? ' active' : ''
   );
 
   // Action button
   actionBtn.onclick = null;
-  if ((q.state === '완료' || q.state === '용량 초과') && q.output) {
+  if (TERMINAL_STATES.has(q.state) && q.output) {
     actionBtn.textContent = '폴더에서 보기';
     actionBtn.hidden = false;
     actionBtn.disabled = false;
@@ -407,19 +428,25 @@ function renderItem(q) {
     actionBtn.textContent = '다시 시도';
     actionBtn.hidden = false;
     actionBtn.disabled = false;
-    actionBtn.onclick = () => { void runBatch([q]); };
+    actionBtn.onclick = () => { void retrySingleItem(q); };
   } else {
     actionBtn.hidden = true;
   }
 
   removeBtn.hidden = running;
 
-  // Target-fit warning / post-conversion exceed warning
-  if (q.state === '용량 초과' && q.warningMsg) {
+  // Target-fit / post-conversion warning / already-under-target info note
+  if (isWarnState && q.warningMsg) {
+    noteSlot.className = 'card-note warn';
     noteSlot.textContent = q.warningMsg;
     noteSlot.hidden = false;
   } else if (q.state === '대기' && q.preFit && q.preFit.warning) {
+    noteSlot.className = 'card-note warn';
     noteSlot.textContent = q.preFit.warning;
+    noteSlot.hidden = false;
+  } else if (q.state === '대기' && q.preFit && q.preFit.infoNote) {
+    noteSlot.className = 'card-note info';
+    noteSlot.textContent = q.preFit.infoNote;
     noteSlot.hidden = false;
   } else {
     noteSlot.hidden = true;
@@ -455,42 +482,66 @@ function renderItem(q) {
   }
 }
 
+async function probeItem(q) {
+  q.probing = true;
+  q.info = null;
+  q.errorInfo = null;
+  if (q.state === '실패') q.state = '대기';
+  renderItem(q);
+
+  try {
+    const info = await ssak.probe(q.path);
+    q.info = info;
+    q.errorInfo = null;
+    q.preFit = await computeFitForItem(getSelectedPreset(), info);
+    renderItem(q);
+    void updatePreWarnings();
+    return true;
+  } catch (err) {
+    q.info = { error: true };
+    q.state = '실패';
+    q.errorInfo = formatErrorDetails(err?.message || err, true, err?.code || '', q.path);
+    renderItem(q);
+    updateControls();
+    return false;
+  } finally {
+    q.probing = false;
+  }
+}
+
+async function retrySingleItem(q) {
+  if (running) return;
+  // Re-probe first if previous failure happened during probe (Minor 8)
+  if (!q.info || q.info.error) {
+    const ok = await probeItem(q);
+    if (!ok) return;
+  }
+  await runBatch([q]);
+}
+
 function addFiles(paths) {
   if (!Array.isArray(paths) || !paths.length) return;
   summaryBanner.hidden = true;
+  const added = [];
   for (const p of paths) {
     if (!p || queue.some((q) => q.path === p)) continue;
     const item = { path: p, state: '대기', info: null, pct: 0, output: null, outMsg: '', warningMsg: '', errorInfo: null, preFit: null };
     queue.push(item);
+    added.push(item);
     renderItem(item);
   }
   updateControls();
 
-  for (const q of queue) {
-    if (!q.info && !q.probing) {
-      q.probing = true;
-      ssak.probe(q.path)
-        .then((info) => {
-          q.info = info;
-          q.errorInfo = null;
-          q.preFit = evaluateFitClient(getSelectedPreset(), info);
-          renderItem(q);
-          updatePreWarnings();
-        })
-        .catch((err) => {
-          q.info = { error: true };
-          q.state = '실패';
-          q.errorInfo = formatErrorDetails(err?.message || err, true);
-          renderItem(q);
-          updateControls();
-        });
+  for (const q of added) {
+    if (!q.probing) {
+      void probeItem(q);
     }
   }
 }
 
 async function runBatch(targets) {
   if (running) return;
-  const listToRun = targets || queue.filter((q) => q.state !== '완료' && q.state !== '용량 초과');
+  const listToRun = targets || queue.filter((q) => !TERMINAL_STATES.has(q.state));
   if (!listToRun.length) return;
 
   running = true;
@@ -500,6 +551,7 @@ async function runBatch(targets) {
 
   let doneCount = 0;
   let exceededCount = 0;
+  let largerCount = 0;
   let failedCount = 0;
   let cancelled = false;
   let totalInBytes = 0;
@@ -517,36 +569,60 @@ async function runBatch(targets) {
 
     try {
       const r = await ssak.transcode({ input: q.path, presetKey: presetSel.value });
-      q.pct = 100;
       q.stageMsg = '';
-      q.output = r.output;
-      if (q.info?.size) totalInBytes += q.info.size;
-      if (r.outSize) totalOutBytes += r.outSize;
 
-      const savedPct = q.info?.size > 0 ? Math.round((1 - r.outSize / q.info.size) * 100) : null;
-      const savedTxt = savedPct !== null && savedPct > 0 ? ` (${savedPct}% 절감)` : '';
-      const retryTxt = r.retried ? ' · 자동 재시도 적용' : '';
-
-      if (r.exceededTarget) {
-        q.state = '용량 초과';
-        q.outMsg = `${fmtMB(r.outSize)} 저장됨${retryTxt}`;
-        q.warningMsg = r.warning || `목표 용량 초과 (실제 ${fmtMB(r.outSize)} / 목표 ${fmtMB(r.targetBytes)}) — 해상도나 영상 길이를 줄여 보세요.`;
-        exceededCount++;
+      // M5: Judge cancellation strictly by structured flags (never string matching)
+      if (!r || r.ok === false) {
+        if (r && (r.cancelled === true || r.code === 'ABORTED')) {
+          q.state = '취소';
+          q.outMsg = '압축이 중단되었어요';
+          cancelled = true;
+        } else {
+          q.state = '실패';
+          q.errorInfo = formatErrorDetails(r?.message || '압축에 실패했어요', false, r?.code || '', q.path);
+          failedCount++;
+        }
       } else {
-        q.state = '완료';
-        q.outMsg = `${fmtMB(r.outSize)} 저장됨${savedTxt}${retryTxt}`;
-        doneCount++;
+        q.pct = 100;
+        q.output = r.output;
+        if (!q.info || q.info.error) {
+          q.info = { size: r.inputSize || 0, duration: 0, bitrate: 0 };
+        }
+        const inSize = q.info?.size || r.inputSize || 0;
+        if (inSize > 0) totalInBytes += inSize;
+        if (r.outSize) totalOutBytes += r.outSize;
+
+        const savedPct = inSize > 0 ? Math.round((1 - r.outSize / inSize) * 100) : null;
+        const retryTxt = r.retried ? ' · 자동 재시도 적용' : '';
+
+        if (r.exceededTarget) {
+          q.state = '용량 초과';
+          q.outMsg = `${fmtMB(r.outSize)} 저장됨${retryTxt}`;
+          q.warningMsg = r.warning || `목표 용량 초과 (실제 ${fmtMB(r.outSize)} / 목표 ${fmtMB(r.targetBytes)}) — 해상도나 영상 길이를 줄여 보세요.`;
+          exceededCount++;
+        } else if (r.largerThanInput) {
+          const growPct = inSize > 0 ? Math.max(1, Math.round((r.outSize / inSize - 1) * 100)) : null;
+          const growTxt = growPct !== null ? ` (+${growPct}% 증가)` : '';
+          q.state = '원본보다 큼';
+          q.outMsg = `${fmtMB(r.outSize)} 저장됨${growTxt}${retryTxt}`;
+          q.warningMsg = r.warning || '결과 파일이 원본보다 커졌어요. 원본 파일을 그대로 사용하시는 것을 권장합니다.';
+          largerCount++;
+        } else {
+          const savedTxt = savedPct !== null && savedPct > 0 ? ` (${savedPct}% 절감)` : '';
+          q.state = '완료';
+          q.outMsg = `${fmtMB(r.outSize)} 저장됨${savedTxt}${retryTxt}`;
+          doneCount++;
+        }
       }
     } catch (e) {
-      const msg = String(e?.message || e);
       q.stageMsg = '';
-      if (msg.includes('취소')) {
+      if (e && (e.cancelled === true || e.code === 'ABORTED')) {
         q.state = '취소';
         q.outMsg = '압축이 중단되었어요';
         cancelled = true;
       } else {
         q.state = '실패';
-        q.errorInfo = formatErrorDetails(msg, false);
+        q.errorInfo = formatErrorDetails(e?.message || e, false, e?.code || '', q.path);
         failedCount++;
       }
     }
@@ -561,16 +637,17 @@ async function runBatch(targets) {
 
   if (cancelled) {
     showSummary('압축 작업을 중단하고 임시 파일을 정리했어요.', 'warn');
-  } else if (doneCount > 0 && failedCount === 0 && exceededCount === 0) {
+  } else if (doneCount > 0 && failedCount === 0 && exceededCount === 0 && largerCount === 0) {
     const ratio = totalInBytes > 0 ? Math.max(0, Math.round((1 - totalOutBytes / totalInBytes) * 100)) : 0;
     const sizeSummary = totalInBytes > 0 ? ` — ${fmtMB(totalInBytes)} → ${fmtMB(totalOutBytes)} (${ratio}% 절감)` : '';
     showSummary(`${doneCount}개 파일 압축을 완료했어요${sizeSummary}`, 'ok');
-  } else if (doneCount + exceededCount > 0) {
+  } else if (doneCount + exceededCount + largerCount > 0) {
     const parts = [];
     if (doneCount) parts.push(`완료 ${doneCount}개`);
     if (exceededCount) parts.push(`목표 용량 초과 ${exceededCount}개`);
+    if (largerCount) parts.push(`원본보다 큼 ${largerCount}개`);
     if (failedCount) parts.push(`실패 ${failedCount}개`);
-    showSummary(`배치 압축 종료: ${parts.join(' · ')}`, exceededCount || failedCount ? 'warn' : 'ok');
+    showSummary(`배치 압축 종료: ${parts.join(' · ')}`, exceededCount || largerCount || failedCount ? 'warn' : 'ok');
   } else if (failedCount > 0) {
     showSummary(`${failedCount}개 파일 압축에 실패했어요. 각 카드의 원인과 권장 조치를 확인해 주세요.`, 'err');
   }
@@ -627,6 +704,7 @@ async function loadPromo() {
     adDesc.textContent = res.promo.desc;
     adCta.textContent = res.promo.button || '보러가기';
     adUrl = res.promo.url || DEFAULT_AD_URL;
+    adbar.title = '추천 도구 · AD';
     adbar.setAttribute('aria-label', `${res.promo.title} — ${res.promo.desc} (외부 링크)`);
   } catch {
     // 오프라인/오류 시 기본 정적 OFFCUT 배너 유지
@@ -634,27 +712,36 @@ async function loadPromo() {
 }
 
 async function init() {
-  const { presets, encoder, ready, appVersion } = await ssak.presets();
-  if (appVersion) verPill.textContent = 'v' + appVersion;
+  try {
+    const { presets, encoder, encoderDetecting, ready, appVersion } = await ssak.presets();
+    if (appVersion) verPill.textContent = 'v' + appVersion;
 
-  if (!ready) {
-    encInfo.textContent = 'ffmpeg/ffprobe 바이너리를 찾을 수 없어요 — 설치 파일을 다시 확인해 주세요';
-    encInfo.className = 'enc-info err';
+    if (!ready) {
+      encInfo.textContent = 'ffmpeg/ffprobe 바이너리를 찾을 수 없어요 — 설치 파일을 다시 확인해 주세요';
+      encInfo.className = 'enc-info err';
+      updateControls();
+      return;
+    }
+
+    presetsData = presets || [];
+    presetSel.textContent = '';
+    for (const p of presetsData) {
+      const o = document.createElement('option');
+      o.value = p.key;
+      o.textContent = `${p.label} — ${p.description}`;
+      presetSel.appendChild(o);
+    }
+    encInfo.textContent = encoder
+      ? '인코더: ' + encoder
+      : (encoderDetecting ? '인코더: 탐지 중…' : '인코더: 자동');
     updateControls();
-    return;
+    void loadPromo();
+  } catch (err) {
+    encInfo.textContent = '앱 초기화에 실패했어요 — 설치 경로 또는 실행 권한을 확인해 주세요';
+    encInfo.className = 'enc-info err';
+    showSummary(`초기화 오류: ${err?.message || err}`, 'err');
+    updateControls();
   }
-
-  presetsData = presets || [];
-  presetSel.textContent = '';
-  for (const p of presetsData) {
-    const o = document.createElement('option');
-    o.value = p.key;
-    o.textContent = `${p.label} — ${p.description}`;
-    presetSel.appendChild(o);
-  }
-  encInfo.textContent = '인코더: ' + (encoder || '자동');
-  updateControls();
-  void loadPromo();
 }
 
 // ---------- Events ----------
@@ -667,6 +754,7 @@ async function pickFiles() {
 
 drop.addEventListener('click', () => { void pickFiles(); });
 drop.addEventListener('keydown', (e) => {
+  if (running) return;
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
     void pickFiles();
@@ -694,7 +782,7 @@ drop.addEventListener('drop', (e) => {
 });
 
 presetSel.addEventListener('change', () => {
-  updatePreWarnings();
+  void updatePreWarnings();
 });
 
 go.addEventListener('click', () => {
@@ -748,5 +836,11 @@ ssak.onProgress((p) => {
   }
   renderItem(curQ);
 });
+
+if (typeof ssak.onEncoderReady === 'function') {
+  ssak.onEncoderReady((enc) => {
+    if (enc) encInfo.textContent = '인코더: ' + enc;
+  });
+}
 
 init();

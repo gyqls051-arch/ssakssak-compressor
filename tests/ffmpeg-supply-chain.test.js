@@ -20,24 +20,65 @@ test('FFmpeg supply-chain manifest pins exact release tag, asset, source commit,
   assert.match(manifest.ffmpegSourceUrl, /^https:\/\/github\.com\/FFmpeg\/FFmpeg\/commit\/[0-9a-f]+$/i);
 });
 
-test('fetch-ffmpeg.ps1 forbids latest downloads and verifies SHA-256 fail-closed', () => {
+test('fetch-ffmpeg.ps1 forbids latest downloads and verifies SHA-256 and LGPL-3.0 flags fail-closed', () => {
   const script = fs.readFileSync(path.join(ROOT, 'scripts', 'fetch-ffmpeg.ps1'), 'utf8');
   assert.doesNotMatch(script, /ffmpeg-master-latest/i);
   assert.doesNotMatch(script, /releases\/download\/latest/i);
   assert.match(script, /Assert-Sha256Match/);
   assert.match(script, /--enable-gpl/);
+  assert.match(script, /--enable-nonfree/);
+  assert.match(script, /--enable-version3/);
+  assert.match(script, /LASTEXITCODE/);
   assert.match(script, /ffmpeg-manifest\.json/);
 });
 
-test('THIRD_PARTY_LICENSES.md aligns LGPL-3.0 and pinned FFmpeg metadata', () => {
+test('M7: LICENSES/ bundles full GPL-3.0 and LGPL-3.0 texts, THIRD_PARTY_LICENSES.md fixes Cisco claim and lists bundled libs', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts', 'ffmpeg-manifest.json'), 'utf8'));
   const doc = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_LICENSES.md'), 'utf8');
+  const gpl = fs.readFileSync(path.join(ROOT, 'LICENSES', 'GPL-3.0.txt'), 'utf8');
+  const lgpl = fs.readFileSync(path.join(ROOT, 'LICENSES', 'LGPL-3.0.txt'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const gitattrs = fs.readFileSync(path.join(ROOT, '.gitattributes'), 'utf8');
+
+  assert.match(gpl, /GNU GENERAL PUBLIC LICENSE/);
+  assert.match(gpl, /Version 3, 29 June 2007/);
+  assert.match(lgpl, /GNU LESSER GENERAL PUBLIC LICENSE/);
+  assert.match(lgpl, /Version 3, 29 June 2007/);
+
   assert.match(doc, /LGPL-3\.0/);
+  assert.ok(doc.includes('LICENSES/GPL-3.0.txt'));
+  assert.ok(doc.includes('LICENSES/LGPL-3.0.txt'));
   assert.ok(doc.includes(manifest.releaseTag));
   assert.ok(doc.includes(manifest.assetName));
   assert.ok(doc.includes(manifest.zipSha256));
   assert.ok(doc.includes(manifest.binaries['ffmpeg.exe']));
   assert.ok(doc.includes(manifest.ffmpegSourceUrl));
+  assert.ok(doc.includes('c749f2e6531ef8ff4b83c5babe7af739d5243aa6'));
+  assert.ok(doc.includes('/archive/b19b76de55.tar.gz'));
+  // Must NOT inaccurately claim Cisco covers patent royalties for third-party static builds
+  assert.doesNotMatch(doc, /특허 로열티는 Cisco가 부담합니다/);
+  // Must include notice of major statically linked libraries
+  for (const lib of ['libaom', 'libdav1d', 'libopus', 'libmp3lame', 'libvpx', 'libsvtav1']) {
+    assert.ok(doc.includes(lib), `Missing static library notice for ${lib}`);
+  }
+  // Installer extraFiles must include LICENSES folder
+  assert.ok(
+    pkg.build.extraFiles.some((e) => e === 'LICENSES' || (e && typeof e === 'object' && e.from === 'LICENSES')),
+    'package.json build.extraFiles must bundle LICENSES directory',
+  );
+  // Minor 6: preserve LF for SHA-256 pinned LICENSE.txt
+  assert.match(gitattrs, /resources\/bin\/LICENSE\.txt\s+-text/);
+});
+
+test('M7/Minor 2 & Minor 1: index.html removes 자매 제품 tooltip and main.js guards promo.json fetch', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /자매\s*제품/);
+  assert.match(html, /title="추천 도구 · AD"/);
+
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
+  assert.match(mainSrc, /https:\/\/www\.ssakkimchi\.com\/promo\.json/);
+  assert.match(mainSrc, /redirect:\s*'error'/);
+  assert.match(mainSrc, /readLimitedJson/);
 });
 
 test('release workflow runs tests, verifies pinned FFmpeg, and publishes versioned setup + SHA256SUMS.txt', () => {
@@ -64,6 +105,7 @@ test('no personal account identifiers leak into tracked project files', () => {
     'index.html',
     'app.js',
     'electron/main.js',
+    'electron/job-manager.js',
     'electron/preload.js',
     'electron/update-policy.js',
     'electron/security.js',

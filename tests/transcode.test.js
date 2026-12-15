@@ -6,6 +6,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const {
   TranscodeJob,
@@ -13,9 +14,17 @@ const {
   assessTargetFit,
   computeRetryParams,
   computeTranscodeTimeoutMs,
+  encRateArgs,
+  scaleFilter,
   reserveOutputPath,
+  MAX_SAFE_VIDEO_KBPS,
   PRESET_MAP,
 } = require('../electron/transcode');
+
+const ROOT = path.resolve(__dirname, '..');
+const REAL_FFMPEG = path.join(ROOT, 'resources', 'bin', 'ffmpeg.exe');
+const REAL_FFPROBE = path.join(ROOT, 'resources', 'bin', 'ffprobe.exe');
+const HAS_REAL_FFMPEG = process.platform === 'win32' && fs.existsSync(REAL_FFMPEG) && fs.existsSync(REAL_FFPROBE);
 
 function createFakeSpawn(handlers) {
   let callIndex = 0;
@@ -24,9 +33,12 @@ function createFakeSpawn(handlers) {
     proc.stdout = new EventEmitter();
     proc.stderr = new EventEmitter();
     proc.pid = 99900 + callIndex;
+    proc.exitCode = null;
+    proc.signalCode = null;
     proc.killed = false;
     proc.kill = () => {
       proc.killed = true;
+      proc.signalCode = 'SIGTERM';
       setImmediate(() => proc.emit('close', null));
     };
     const handler = handlers[Math.min(callIndex, handlers.length - 1)];
@@ -56,6 +68,40 @@ test('targetBitrateKbps and assessTargetFit warn when video cannot physically fi
   const yt = assessTargetFit({ presetKey: 'youtube-1080p', durationSec: 3600 });
   assert.equal(yt.isTargetPreset, false);
   assert.equal(yt.feasible, true);
+});
+
+test('M1: assessTargetFit caps bitrate by source size/bitrate and safely clamps ultra-short videos', () => {
+  // 30s 54.49MB -> Kakao 300MB must NOT inflate to ~73Mbps
+  const fit30s = assessTargetFit({
+    presetKey: 'kakao-300mb',
+    durationSec: 30,
+    inputSize: Math.round(54.49 * 1024 * 1024),
+    inputBitrate: 15236000,
+    inputVideoBitrate: 15000000,
+  });
+  assert.equal(fit30s.alreadyUnderTarget, true);
+  assert.equal(fit30s.cappedBySource, true);
+  assert.ok(fit30s.videoKbps <= 13600, `expected <= 13600 kbps, got ${fit30s.videoKbps}`);
+  assert.match(fit30s.infoNote, /이미 목표 용량/);
+
+  // 5s 1.40MB -> Discord 10MB must stay under source bitrate (~2.3Mbps)
+  const fit5s = assessTargetFit({
+    presetKey: 'discord-10mb',
+    durationSec: 5,
+    inputSize: Math.round(1.40 * 1024 * 1024),
+  });
+  assert.equal(fit5s.alreadyUnderTarget, true);
+  assert.ok(fit5s.videoKbps < 2200, `expected < 2200 kbps, got ${fit5s.videoKbps}`);
+
+  // Ultra-short videos (0.1s, 0.5s, 1s, 1.8s, 2s) without inputSize must stay safely under int32 limit
+  for (const dur of [0.1, 0.5, 1.0, 1.8, 2.0]) {
+    const fitShort = assessTargetFit({ presetKey: 'kakao-300mb', durationSec: dur });
+    assert.ok(fitShort.videoKbps <= MAX_SAFE_VIDEO_KBPS, `duration ${dur}s exceeded cap: ${fitShort.videoKbps}`);
+    const rateArgs = encRateArgs('h264_mf', fitShort.videoKbps);
+    const bufIdx = rateArgs.indexOf('-bufsize');
+    const bufKbps = parseInt(rateArgs[bufIdx + 1], 10);
+    assert.ok(bufKbps * 1000 < 2147483647, `bufsize ${bufKbps}k overflows int32`);
+  }
 });
 
 test('computeRetryParams lowers bitrate on overshoot and skips when already within target', () => {
@@ -130,6 +176,7 @@ test('TranscodeJob retries once on target overshoot and succeeds when retry fits
       reservedOutput: true,
       presetKey: 'discord-10mb',
       duration: 60,
+      inputSize: 20 * 1024 * 1024,
       encoders: ['libopenh264'],
       spawnImpl,
       onProgress: (p) => stages.push(p.stage),
@@ -139,6 +186,7 @@ test('TranscodeJob retries once on target overshoot and succeeds when retry fits
     assert.equal(result.ok, true);
     assert.equal(result.retried, true);
     assert.equal(result.exceededTarget, false);
+    assert.equal(result.largerThanInput, false);
     assert.equal(result.warning, null);
     assert.ok(result.outSize <= targetBytes);
     assert.ok(stages.includes('retry'));
@@ -176,6 +224,7 @@ test('TranscodeJob reports honest exceededTarget warning when retry still exceed
       reservedOutput: true,
       presetKey: 'discord-10mb',
       duration: 60,
+      inputSize: 30 * 1024 * 1024,
       encoders: ['libopenh264'],
       spawnImpl,
     });
@@ -186,6 +235,81 @@ test('TranscodeJob reports honest exceededTarget warning when retry still exceed
     assert.equal(result.exceededTarget, true);
     assert.match(result.warning, /목표 용량 초과/);
     assert.equal(result.outSize, Math.floor(targetBytes * 1.1));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('M1: TranscodeJob flags largerThanInput with honest warning when output grows beyond input', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-larger-'));
+  try {
+    const input = path.join(dir, 'tiny.mp4');
+    fs.writeFileSync(input, Buffer.alloc(500 * 1024));
+    const output = reserveOutputPath({ dir, baseName: 'tiny', ext: '.mp4' });
+
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(700 * 1024));
+        proc.emit('close', 0);
+      },
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(650 * 1024));
+        proc.emit('close', 0);
+      },
+    ]);
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      reservedOutput: true,
+      presetKey: 'kakao-300mb',
+      duration: 5,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+
+    const result = await job.run();
+    assert.equal(result.ok, true);
+    assert.equal(result.exceededTarget, false);
+    assert.equal(result.largerThanInput, true);
+    assert.match(result.warning, /원본.*보다 커졌어요/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('M5: TranscodeJob.cancel rejects with structured ABORTED code and cleans up files', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-cancel-code-'));
+  try {
+    const input = path.join(dir, 'clip.mp4');
+    fs.writeFileSync(input, Buffer.alloc(512));
+    const output = reserveOutputPath({ dir, baseName: 'clip', ext: '.mp4' });
+
+    let jobRef = null;
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(256));
+        setTimeout(() => jobRef.cancel(), 20);
+      },
+    ]);
+
+    jobRef = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      reservedOutput: true,
+      presetKey: 'web-720p',
+      duration: 30,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+
+    await assert.rejects(
+      () => jobRef.run(),
+      (err) => err && err.code === 'ABORTED' && err.cancelled === true,
+    );
+    assert.deepEqual(fs.readdirSync(dir), ['clip.mp4']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -218,7 +342,7 @@ test('TranscodeJob enforces timeout and cleans up temp and reserved output files
       spawnImpl,
     });
 
-    await assert.rejects(() => job.run(), /제한 시간을 초과/);
+    await assert.rejects(() => job.run(), (err) => err && err.code === 'TIMEOUT');
     assert.equal(fs.existsSync(output), false);
     assert.deepEqual(fs.readdirSync(dir), ['hang.mp4']);
   } finally {
@@ -226,8 +350,160 @@ test('TranscodeJob enforces timeout and cleans up temp and reserved output files
   }
 });
 
-test('computeTranscodeTimeoutMs clamps sensibly to [5m, 6h]', () => {
-  assert.equal(computeTranscodeTimeoutMs(10), 5 * 60 * 1000);
-  assert.equal(computeTranscodeTimeoutMs(600), 600 * 15 * 1000);
-  assert.equal(computeTranscodeTimeoutMs(100000), 6 * 60 * 60 * 1000);
+test('M6: stall watchdog fires when stderr emits noise without advancing time= or frame=', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-stall-'));
+  try {
+    const input = path.join(dir, 'stuck.mp4');
+    fs.writeFileSync(input, Buffer.alloc(512));
+    const output = reserveOutputPath({ dir, baseName: 'stuck', ext: '.mp4' });
+
+    let spamTimer = null;
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(256));
+        // Repeated stderr output with frozen time=00:00:01.00 must NOT reset stall timer
+        spamTimer = setInterval(() => {
+          proc.stderr.emit('data', Buffer.from('frame=   10 fps=0.0 time=00:00:01.00 warning: stuck\n'));
+        }, 25);
+        proc.on('close', () => clearInterval(spamTimer));
+      },
+    ]);
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      reservedOutput: true,
+      presetKey: 'web-720p',
+      duration: 0,
+      encoders: ['libopenh264'],
+      stallTimeoutMs: 120,
+      spawnImpl,
+    });
+
+    await assert.rejects(() => job.run(), (err) => err && err.code === 'STALLED');
+    clearInterval(spamTimer);
+    assert.deepEqual(fs.readdirSync(dir), ['stuck.mp4']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('M6: advancing time= resets stall watchdog and unknown/long duration is not cut off at 15m or 6h', async () => {
+  // Unknown duration (0 / NaN) must be >= 24h (NOT 15 minutes)
+  assert.ok(computeTranscodeTimeoutMs(0) >= 24 * 60 * 60 * 1000);
+  assert.ok(computeTranscodeTimeoutMs(NaN) >= 24 * 60 * 60 * 1000);
+  // 8-hour video (28800s) must NOT be cut off at 6 hours
+  assert.ok(computeTranscodeTimeoutMs(28800) >= 24 * 60 * 60 * 1000);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-progress-'));
+  try {
+    const input = path.join(dir, 'slow.mp4');
+    fs.writeFileSync(input, Buffer.alloc(1024));
+    const output = reserveOutputPath({ dir, baseName: 'slow', ext: '.mp4' });
+
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        const outFile = args[args.length - 1];
+        let sec = 1;
+        const tick = setInterval(() => {
+          proc.stderr.emit('data', Buffer.from(`frame=${sec * 10} time=00:00:0${sec}.00\n`));
+          sec++;
+          if (sec > 4) {
+            clearInterval(tick);
+            fs.writeFileSync(outFile, Buffer.alloc(512));
+            proc.emit('close', 0);
+          }
+        }, 45);
+      },
+    ]);
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      reservedOutput: true,
+      presetKey: 'web-720p',
+      duration: 0,
+      encoders: ['libopenh264'],
+      stallTimeoutMs: 110,
+      spawnImpl,
+    });
+
+    const res = await job.run();
+    assert.equal(res.ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Minor 10: scaleFilter scales portrait videos along long edge with even dimensions', () => {
+  const f = scaleFilter(1280);
+  assert.match(f, /gte\(iw,ih\)/);
+  assert.match(f, /trunc\(min\(1280,ih\)\/2\)\*2/);
+});
+
+test('M1 real FFmpeg E2E: ultra-short (0.5s, 1s, 1.8s, 2s) and under-target videos succeed without inflation', { skip: !HAS_REAL_FFMPEG }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-real-m1-'));
+  try {
+    // 1. Ultra-short videos on default kakao-300mb preset
+    for (const dur of [0.5, 1, 1.8, 2]) {
+      const input = path.join(dir, `short_${dur}s.mp4`);
+      const gen = spawnSync(REAL_FFMPEG, [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', `testsrc2=duration=${dur}:size=640x360:rate=30`,
+        '-f', 'lavfi', '-i', `sine=frequency=440:duration=${dur}`,
+        '-c:v', 'libopenh264', '-b:v', '1200k',
+        '-c:a', 'aac', '-b:a', '96k',
+        '-shortest', input,
+      ], { windowsHide: true });
+      assert.equal(gen.status, 0, `failed to synthesize ${dur}s clip: ${gen.stderr?.toString()}`);
+
+      const out = reserveOutputPath({ dir, baseName: `short_${dur}s`, ext: '.mp4' });
+      const job = new TranscodeJob({
+        ffmpegBin: REAL_FFMPEG,
+        input,
+        output: out,
+        reservedOutput: true,
+        presetKey: 'kakao-300mb',
+        duration: dur,
+        encoders: ['libopenh264'],
+      });
+      const res = await job.run();
+      assert.equal(res.ok, true, `${dur}s clip failed`);
+      assert.ok(fs.existsSync(out) && res.outSize > 0, `${dur}s output missing`);
+    }
+
+    // 2. Under-target video (5s 480p ~1.4MB) on kakao-300mb and discord-10mb must NOT inflate
+    const clip5s = path.join(dir, 'clip5s.mp4');
+    const gen5s = spawnSync(REAL_FFMPEG, [
+      '-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=duration=5:size=854x480:rate=30',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=5',
+      '-c:v', 'libopenh264', '-b:v', '2200k',
+      '-c:a', 'aac', '-b:a', '96k',
+      '-shortest', clip5s,
+    ], { windowsHide: true });
+    assert.equal(gen5s.status, 0, `failed to synthesize 5s clip: ${gen5s.stderr?.toString()}`);
+    const inSize = fs.statSync(clip5s).size;
+
+    for (const presetKey of ['kakao-300mb', 'discord-10mb']) {
+      const out = reserveOutputPath({ dir, baseName: `clip5s_${presetKey}`, ext: '.mp4' });
+      const job = new TranscodeJob({
+        ffmpegBin: REAL_FFMPEG,
+        input: clip5s,
+        output: out,
+        reservedOutput: true,
+        presetKey,
+        duration: 5,
+        encoders: ['libopenh264'],
+      });
+      const res = await job.run();
+      assert.equal(res.ok, true);
+      assert.ok(res.outSize <= inSize, `${presetKey} inflated file: ${res.outSize} > ${inSize}`);
+      assert.equal(res.largerThanInput, false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

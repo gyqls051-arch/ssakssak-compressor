@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 
 const ALLOWED_MEDIA_EXTS = new Set([
   '.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v',
@@ -30,7 +31,56 @@ function normalizeAppUrl(rawUrl) {
   return hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
 }
 
-function assertTrustedSender(event, mainWindow, allowedAppUrl) {
+function tryRealpath(p, fsModule = fs) {
+  try {
+    if (fsModule && typeof fsModule.realpathSync?.native === 'function') {
+      return fsModule.realpathSync.native(p);
+    }
+    if (fsModule && typeof fsModule.realpathSync === 'function') {
+      return fsModule.realpathSync(p);
+    }
+  } catch {
+    // Non-existent path (e.g. unit test fixture) falls back to resolved path
+  }
+  return path.resolve(p);
+}
+
+function fileUrlToComparablePath(rawUrl, { platform = process.platform, fsModule = fs } = {}) {
+  const withoutHash = normalizeAppUrl(rawUrl);
+  if (!withoutHash) return '';
+  // Escape bare '%' not followed by two hex digits (Chromium can keep literal '%' in file URLs)
+  const sanitized = withoutHash.replace(/%(?![0-9a-fA-F]{2})/g, '%25');
+  let parsed;
+  try {
+    parsed = new URL(sanitized);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'file:') return '';
+  if (parsed.search) return '';
+
+  let filePath;
+  try {
+    filePath = fileURLToPath(parsed);
+  } catch {
+    return '';
+  }
+  const canonical = tryRealpath(filePath, fsModule);
+  return normalizePathKey(canonical.normalize('NFC'), platform);
+}
+
+function isSameAppUrl(actualUrl, allowedAppUrl, options = {}) {
+  if (!actualUrl || !allowedAppUrl) return false;
+  const actualPath = fileUrlToComparablePath(actualUrl, options);
+  const expectedPath = fileUrlToComparablePath(allowedAppUrl, options);
+  if (actualPath && expectedPath) {
+    return actualPath === expectedPath;
+  }
+  // Fallback for non-file URLs if ever tested directly
+  return normalizeAppUrl(actualUrl) === normalizeAppUrl(allowedAppUrl);
+}
+
+function assertTrustedSender(event, mainWindow, allowedAppUrl, options = {}) {
   if (!mainWindow || mainWindow.isDestroyed?.()) {
     throw new Error('신뢰할 수 없는 요청 출처입니다 (창이 닫힘)');
   }
@@ -48,13 +98,65 @@ function assertTrustedSender(event, mainWindow, allowedAppUrl) {
     throw new Error('신뢰할 수 없는 요청 출처입니다 (메인 프레임 불일치)');
   }
   if (allowedAppUrl) {
-    const expected = normalizeAppUrl(allowedAppUrl);
-    const actual = normalizeAppUrl(frame.url);
-    if (!actual || actual !== expected) {
+    if (!frame.url || !isSameAppUrl(frame.url, allowedAppUrl, options)) {
       throw new Error('신뢰할 수 없는 요청 출처입니다 (URL 불일치)');
     }
   }
   return true;
+}
+
+async function readLimitedJson(res, maxBytes = 64 * 1024) {
+  if (!res) throw new Error('응답 객체가 없습니다');
+  const cl = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null;
+  if (cl !== null && cl !== undefined) {
+    const declared = parseInt(cl, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error(`응답 크기가 허용 한도(${maxBytes} bytes)를 초과했습니다`);
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const buf = Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        total += buf.length;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw new Error(`응답 크기가 허용 한도(${maxBytes} bytes)를 초과했습니다`);
+        }
+        chunks.push(buf);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+    const text = Buffer.concat(chunks, total).toString('utf8');
+    return JSON.parse(text);
+  }
+
+  if (typeof res.text === 'function') {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error(`응답 크기가 허용 한도(${maxBytes} bytes)를 초과했습니다`);
+    }
+    return JSON.parse(text);
+  }
+
+  if (typeof res.json === 'function') {
+    const data = await res.json();
+    const approx = Buffer.byteLength(JSON.stringify(data) || '', 'utf8');
+    if (approx > maxBytes) {
+      throw new Error(`응답 크기가 허용 한도(${maxBytes} bytes)를 초과했습니다`);
+    }
+    return data;
+  }
+
+  throw new Error('JSON 응답을 읽을 수 없습니다');
 }
 
 function hasInvalidPathCharsOrReservedName(filePath, platform = process.platform) {
@@ -250,10 +352,13 @@ module.exports = {
   ALLOWED_EXTERNAL_HOSTS,
   OFFICIAL_RELEASES_PATH_PREFIX,
   normalizePathKey,
+  fileUrlToComparablePath,
+  isSameAppUrl,
   assertTrustedSender,
   isSystemDirectory,
   validateMediaInputPath,
   validateOutputDir,
   isAllowedExternalUrl,
   sanitizePromoPayload,
+  readLimitedJson,
 };

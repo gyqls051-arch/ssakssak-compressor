@@ -6,12 +6,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { pathToFileURL } = require('node:url');
+
 const {
   assertTrustedSender,
+  isSameAppUrl,
   validateMediaInputPath,
   validateOutputDir,
   isAllowedExternalUrl,
   sanitizePromoPayload,
+  readLimitedJson,
 } = require('../electron/security');
 
 test('assertTrustedSender accepts only live mainWindow top frame with matching URL', () => {
@@ -179,4 +183,94 @@ test('isAllowedExternalUrl and sanitizePromoPayload enforce strict HTTPS allowli
     sanitizePromoPayload({ banner: { enabled: true, title: 'X', desc: 'Y', url: 'https://evil.example/' } }),
     null,
   );
+});
+
+test('M2: assertTrustedSender accepts install paths containing [], ~, %, Korean, spaces, and Chromium-style URLs', () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-m2-'));
+  try {
+    const trickyFolders = [
+      '한글 폴더\\싹싹김치 [앱]',
+      'a~b',
+      'a%b',
+      'a%20b',
+      'space (1) & #1 + @test',
+    ];
+    for (const rel of trickyFolders) {
+      const dir = path.join(baseDir, rel);
+      fs.mkdirSync(dir, { recursive: true });
+      const idx = path.join(dir, 'index.html');
+      fs.writeFileSync(idx, '<!doctype html>');
+
+      const nodeUrl = pathToFileURL(fs.realpathSync(idx)).href;
+      // Simulate Chromium leaving [, ], ~, % unencoded in file:// URLs
+      const chromiumStyleUrl = nodeUrl
+        .replace(/%5B/gi, '[')
+        .replace(/%5D/gi, ']')
+        .replace(/%7E/gi, '~');
+
+      const mainFrame = { url: chromiumStyleUrl, parent: null };
+      const webContents = { mainFrame };
+      const win = { isDestroyed: () => false, webContents };
+
+      assert.equal(
+        assertTrustedSender({ sender: webContents, senderFrame: mainFrame }, win, nodeUrl),
+        true,
+        `failed for folder: ${rel} (chromium=${chromiumStyleUrl}, node=${nodeUrl})`,
+      );
+      assert.equal(isSameAppUrl(chromiumStyleUrl + '#section', nodeUrl), true);
+
+      // Bare unescaped '%' in Chromium URL (e.g. a%b without %25)
+      if (rel === 'a%b') {
+        const barePctUrl = nodeUrl.replace(/a%25b/i, 'a%b');
+        const bareFrame = { url: barePctUrl, parent: null };
+        const bareWc = { mainFrame: bareFrame };
+        assert.equal(
+          assertTrustedSender({ sender: bareWc, senderFrame: bareFrame }, { isDestroyed: () => false, webContents: bareWc }, nodeUrl),
+          true,
+          `failed for bare % URL: ${barePctUrl}`,
+        );
+      }
+
+      // Sibling file in same folder must still be rejected
+      const otherUrl = pathToFileURL(path.join(dir, 'evil.html')).href;
+      assert.equal(isSameAppUrl(otherUrl, nodeUrl), false);
+    }
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('Minor 1: readLimitedJson enforces strict byte cap across Content-Length, text, and stream responses', async () => {
+  const ok = await readLimitedJson({ text: async () => '{"ok":true}' }, 64);
+  assert.deepEqual(ok, { ok: true });
+
+  await assert.rejects(
+    () => readLimitedJson({ headers: new Map([['content-length', '99999']]), text: async () => '{}' }, 1024),
+    /허용 한도/,
+  );
+
+  await assert.rejects(
+    () => readLimitedJson({ text: async () => JSON.stringify({ pad: 'x'.repeat(200) }) }, 64),
+    /허용 한도/,
+  );
+
+  // Stream response exceeding cap
+  let cancelled = false;
+  const fakeStreamRes = {
+    body: {
+      getReader() {
+        let step = 0;
+        return {
+          async read() {
+            if (step++ < 3) return { done: false, value: new Uint8Array(40) };
+            return { done: true, value: undefined };
+          },
+          async cancel() { cancelled = true; },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+  await assert.rejects(() => readLimitedJson(fakeStreamRes, 64), /허용 한도/);
+  assert.equal(cancelled, true);
 });

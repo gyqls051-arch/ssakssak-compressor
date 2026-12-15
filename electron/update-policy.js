@@ -2,8 +2,10 @@
 // Only signed Windows NSIS distributions may automatically download/install updates.
 const fs = require('node:fs');
 const path = require('node:path');
+const { readLimitedJson } = require('./security');
 
 const OFFICIAL_OWNER = 'gyqls051-arch';
+const MAX_RELEASE_RESPONSE_BYTES = 256 * 1024;
 
 function scalar(text) {
   const value = text.trim();
@@ -95,7 +97,7 @@ async function checkLatestRelease({
       };
     }
 
-    const payload = await res.json();
+    const payload = await readLimitedJson(res, MAX_RELEASE_RESPONSE_BYTES);
     const tag = typeof payload?.tag_name === 'string' ? payload.tag_name.trim() : '';
     const parsedLatest = parseSemver(tag);
     if (!parsedLatest) {

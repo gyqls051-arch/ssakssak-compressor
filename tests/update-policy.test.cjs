@@ -88,4 +88,15 @@ test('checkLatestRelease detects newer release, up-to-date, and offline fallback
     fetchImpl: async () => ({ ok: false, status: 503 }),
   });
   assert.equal(httpFail.status, 'offline');
+
+  const oversized = await checkLatestRelease({
+    currentVersion: '1.0.3',
+    repo: 'ssakssak-compressor',
+    autoUpdateEnabled: false,
+    fetchImpl: async () => ({
+      ok: true,
+      text: async () => JSON.stringify({ tag_name: 'v1.2.0', pad: 'x'.repeat(300 * 1024) }),
+    }),
+  });
+  assert.equal(oversized.status, 'offline');
 });

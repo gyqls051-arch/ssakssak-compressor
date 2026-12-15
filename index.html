@@ -130,6 +130,7 @@
     gap: 14px;
   }
   .drop.over, .drop:hover { border-color: var(--accent); background: #fff7f2; }
+  .drop[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; pointer-events: none; }
   .drop-icon {
     width: 40px;
     height: 40px;
@@ -355,6 +356,7 @@
     line-height: 1.45;
   }
   .card-note.warn { background: var(--amber-bg); border: 1px solid var(--amber-line); color: var(--amber); }
+  .card-note.info { background: var(--surface-soft); border: 1px solid var(--line); color: var(--muted); }
 
   /* Actionable Error Panel */
   .err-box {
@@ -406,7 +408,7 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* 하단 자매제품 띠배너 */
+  /* 하단 추천 도구 띠배너 */
   .adbar {
     position: relative;
     overflow: hidden;
@@ -597,7 +599,7 @@
     <section id="list" aria-label="압축 대기 및 결과 목록"></section>
   </main>
 
-  <div class="adbar" id="adbar" role="link" tabindex="0" aria-label="OFFCUT STUDIO — 긴 영상, 컷만 쏙쏙 뽑는 프리미어 편집 가속기 (외부 링크)" title="자매 제품 — 프리미어 컷편집 가속기">
+  <div class="adbar" id="adbar" role="link" tabindex="0" aria-label="OFFCUT STUDIO — 긴 영상, 컷만 쏙쏙 뽑는 프리미어 편집 가속기 (외부 링크)" title="추천 도구 · AD">
     <div class="ad-mark" aria-hidden="true">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="6" cy="6" r="3"/>

@@ -1,0 +1,3 @@
+# Preserve exact LF line endings for SHA-256 pinned license files on Windows (core.autocrlf=true)
+resources/bin/LICENSE.txt -text
+LICENSES/*.txt -text

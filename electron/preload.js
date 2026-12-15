@@ -22,5 +22,10 @@ if (process.contextIsolated) {
       ipcRenderer.on('progress', h);
       return () => ipcRenderer.removeListener('progress', h);
     },
+    onEncoderReady: (fn) => {
+      const h = (_e, enc) => fn(enc);
+      ipcRenderer.on('encoder-ready', h);
+      return () => ipcRenderer.removeListener('encoder-ready', h);
+    },
   });
 }

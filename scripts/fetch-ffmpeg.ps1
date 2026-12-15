@@ -117,10 +117,16 @@ try {
     }
   }
 
-  # Verify LGPL build configuration (reject GPL builds)
+  # Verify LGPL v3 build configuration (fail-closed on command error, missing --enable-version3, or GPL/nonfree flags)
   $versionOut = (& $srcFfmpeg -version 2>&1) -join "`n"
-  if ($versionOut -match '--enable-gpl' -or $versionOut -match '--enable-libx264') {
-    throw 'Fail-closed: downloaded ffmpeg.exe appears to be a GPL build (--enable-gpl/--enable-libx264 detected).'
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($versionOut)) {
+    throw "Fail-closed: downloaded ffmpeg.exe -version failed (exit code $LASTEXITCODE)."
+  }
+  if ($versionOut -match '--enable-gpl' -or $versionOut -match '--enable-nonfree' -or $versionOut -match '--enable-libx264' -or $versionOut -match '--enable-libx265') {
+    throw 'Fail-closed: downloaded ffmpeg.exe appears to be a GPL/nonfree build (--enable-gpl/--enable-nonfree/--enable-libx264/--enable-libx265 detected).'
+  }
+  if ($versionOut -notmatch '--enable-version3') {
+    throw 'Fail-closed: downloaded ffmpeg.exe is missing expected --enable-version3 LGPL-3.0 build flag.'
   }
 
   $extractedHashes = @{}

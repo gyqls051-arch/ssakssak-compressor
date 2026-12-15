@@ -7,25 +7,26 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const {
-  TranscodeJob,
   listPresets,
   detectEncoders,
   assessTargetFit,
-  reserveOutputPath,
 } = require('./transcode');
 const { runFfprobe } = require('./ffprobe');
+const { TranscodeManager, extractProbeMetrics } = require('./job-manager');
 const { startUpdates, checkLatestRelease } = require('./update-policy');
 const {
   assertTrustedSender,
+  isSameAppUrl,
   validateMediaInputPath,
-  validateOutputDir,
   isAllowedExternalUrl,
   sanitizePromoPayload,
   normalizePathKey,
+  readLimitedJson,
 } = require('./security');
 
 const APP_REPO = 'ssakssak-compressor';
-const PROMO_URL = 'https://ssakkimchi.com/promo.json';
+const PROMO_URL = 'https://www.ssakkimchi.com/promo.json';
+const MAX_PROMO_RESPONSE_BYTES = 64 * 1024;
 
 function resolveBinary(name) {
   const local = path.join(__dirname, '..', 'resources', 'bin', name);
@@ -42,16 +43,30 @@ if (!gotSingleInstanceLock) {
 
 let win = null;
 let allowedAppUrl = '';
-let job = null;
 let batchRunning = false;
 let forceClosing = false;
+let closeDialogOpen = false;
+let quitCleanupDone = false;
+let quitCleanupPromise = null;
 let ffmpegBin = null;
 let ffprobeBin = null;
 let encoder = null;
+let encoderPromise = null;
 let autoUpdateEnabled = false;
 
 const approvedOutputDirs = new Set();
 const producedOutputs = new Set();
+
+const jobManager = new TranscodeManager({
+  getBinaries: () => ({ ffmpegBin, ffprobeBin }),
+  getEncoders: async () => {
+    if (encoder) return encoder;
+    if (encoderPromise) return await encoderPromise;
+    return ['libopenh264'];
+  },
+  approvedOutputDirs,
+  producedOutputs,
+});
 
 function handleTrusted(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
@@ -62,7 +77,13 @@ function handleTrusted(channel, fn) {
 
 function createWindow() {
   const indexPath = path.join(__dirname, '..', 'index.html');
-  allowedAppUrl = pathToFileURL(indexPath).href;
+  let canonicalIndex = path.resolve(indexPath);
+  try {
+    canonicalIndex = typeof fs.realpathSync.native === 'function'
+      ? fs.realpathSync.native(canonicalIndex)
+      : fs.realpathSync(canonicalIndex);
+  } catch { /* fallback to resolved */ }
+  allowedAppUrl = pathToFileURL(canonicalIndex).href;
 
   win = new BrowserWindow({
     icon: app.isPackaged
@@ -91,39 +112,54 @@ function createWindow() {
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (url !== allowedAppUrl && !url.startsWith(`${allowedAppUrl}#`)) {
+    if (!isSameAppUrl(url, allowedAppUrl)) {
       event.preventDefault();
     }
   });
 
   win.on('close', (event) => {
-    if ((job || batchRunning) && !forceClosing) {
-      event.preventDefault();
-      dialog.showMessageBox(win, {
-        type: 'warning',
-        title: '압축 중단 확인',
-        message: '영상 압축이 진행 중입니다.',
-        detail: '지금 창을 닫으면 진행 중인 작업이 중단되고 임시 파일이 정리됩니다.',
-        buttons: ['계속 압축하기', '중단하고 닫기'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-      }).then(({ response }) => {
-        if (response === 1) {
-          forceClosing = true;
-          batchRunning = false;
-          job?.cancel();
-          if (win && !win.isDestroyed()) win.close();
-        }
-      }).catch(() => {});
+    const active = jobManager.isBusy() || batchRunning;
+    if (!active) return;
+
+    if (forceClosing) {
+      if (jobManager.isBusy()) {
+        event.preventDefault();
+      }
+      return;
     }
+
+    event.preventDefault();
+    if (closeDialogOpen) return;
+    closeDialogOpen = true;
+
+    dialog.showMessageBox(win, {
+      type: 'warning',
+      title: '압축 중단 확인',
+      message: '영상 압축이 진행 중입니다.',
+      detail: '지금 창을 닫으면 진행 중인 작업이 중단되고 임시 파일이 정리됩니다.',
+      buttons: ['계속 압축하기', '중단하고 닫기'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    }).then(async ({ response }) => {
+      if (response === 1) {
+        forceClosing = true;
+        batchRunning = false;
+        await jobManager.cancelAndWait(5000);
+        if (win && !win.isDestroyed()) {
+          win.close();
+        }
+      }
+    }).catch(() => {}).finally(() => {
+      closeDialogOpen = false;
+    });
   });
 
   win.on('closed', () => {
     win = null;
   });
 
-  win.loadFile(indexPath);
+  win.loadURL(allowedAppUrl);
 }
 
 if (gotSingleInstanceLock) {
@@ -140,8 +176,27 @@ if (gotSingleInstanceLock) {
 
     ffmpegBin = resolveBinary('ffmpeg.exe');
     ffprobeBin = resolveBinary('ffprobe.exe');
-    if (ffmpegBin) encoder = await detectEncoders(ffmpegBin);
+
+    // Open window immediately without blocking on hardware encoder probing (Minor 9)
     createWindow();
+
+    if (ffmpegBin) {
+      encoderPromise = detectEncoders(ffmpegBin)
+        .then((encs) => {
+          encoder = encs;
+          if (win && !win.isDestroyed()) {
+            win.webContents.send('encoder-ready', Array.isArray(encs) ? encs.join(' → ') : encs);
+          }
+          return encs;
+        })
+        .catch(() => {
+          encoder = ['libopenh264'];
+          if (win && !win.isDestroyed()) {
+            win.webContents.send('encoder-ready', 'libopenh264');
+          }
+          return encoder;
+        });
+    }
 
     autoUpdateEnabled = await startUpdates({ app, updater: autoUpdater, repo: APP_REPO }).catch(() => false);
 
@@ -150,9 +205,28 @@ if (gotSingleInstanceLock) {
     });
   });
 
+  app.on('before-quit', (event) => {
+    if (jobManager.isBusy() && !quitCleanupDone) {
+      event.preventDefault();
+      forceClosing = true;
+      batchRunning = false;
+      if (!quitCleanupPromise) {
+        quitCleanupPromise = jobManager.cancelAndWait(5000).finally(() => {
+          quitCleanupDone = true;
+          app.quit();
+        });
+      }
+    }
+  });
+
   app.on('window-all-closed', () => {
-    job?.cancel();
     batchRunning = false;
+    if (jobManager.isBusy()) {
+      jobManager.cancelAndWait(5000).finally(() => {
+        if (process.platform !== 'darwin') app.quit();
+      });
+      return;
+    }
     if (process.platform !== 'darwin') app.quit();
   });
 }
@@ -162,6 +236,7 @@ if (gotSingleInstanceLock) {
 handleTrusted('presets', () => ({
   presets: listPresets(),
   encoder: Array.isArray(encoder) ? encoder.join(' → ') : encoder,
+  encoderDetecting: Boolean(ffmpegBin && !encoder),
   ready: !!(ffmpegBin && ffprobeBin),
   appVersion: app.getVersion(),
   autoUpdateEnabled,
@@ -194,66 +269,40 @@ handleTrusted('probe', async (_e, filePath) => {
   if (!ffprobeBin) throw new Error('ffprobe.exe를 찾을 수 없습니다 (resources/bin)');
   const canonicalInput = validateMediaInputPath(filePath);
   const info = await runFfprobe(ffprobeBin, canonicalInput);
+  const metrics = extractProbeMetrics(info, canonicalInput);
   return {
-    duration: parseFloat(info.format?.duration) || 0,
-    bitrate: parseInt(info.format?.bit_rate, 10) || 0,
-    size: parseInt(info.format?.size, 10) || 0,
+    duration: metrics.duration,
+    bitrate: metrics.inputBitrate,
+    size: metrics.inputSize,
+    videoBitrate: metrics.inputVideoBitrate,
+    audioBitrate: metrics.inputAudioBitrate,
   };
 });
 
-handleTrusted('assess-fit', (_e, { presetKey, durationSec }) => {
-  return assessTargetFit({ presetKey, durationSec });
+handleTrusted('assess-fit', (_e, args) => {
+  if (!args || typeof args !== 'object') {
+    return { isTargetPreset: false, feasible: true, tight: false, alreadyUnderTarget: false, warning: null, infoNote: null };
+  }
+  return assessTargetFit({
+    presetKey: args.presetKey,
+    durationSec: args.durationSec,
+    inputSize: args.inputSize,
+    inputBitrate: args.inputBitrate,
+    inputVideoBitrate: args.inputVideoBitrate,
+    inputAudioBitrate: args.inputAudioBitrate,
+  });
 });
 
 handleTrusted('transcode', async (e, payload) => {
-  if (!ffmpegBin || !ffprobeBin) throw new Error('ffmpeg.exe 또는 ffprobe.exe를 찾을 수 없습니다 (resources/bin)');
-  if (!payload || typeof payload !== 'object') throw new Error('잘못된 변환 요청입니다');
-  if (job) throw new Error('이미 변환이 진행 중입니다');
-
-  const { input, presetKey, outputDir } = payload;
-  const canonicalInput = validateMediaInputPath(input);
-
-  const preset = listPresets().find((p) => p.key === presetKey);
-  if (!preset) throw new Error('알 수 없는 프리셋입니다');
-
-  const canonicalOutDir = validateOutputDir({
-    outputDir,
-    inputCanonical: canonicalInput,
-    approvedOutputDirs,
-  });
-
-  const info = await runFfprobe(ffprobeBin, canonicalInput).catch(() => null);
-  const duration = parseFloat(info?.format?.duration) || 0;
-  const inputBitrate = parseInt(info?.format?.bit_rate, 10) || 0;
-
-  const base = path.basename(canonicalInput).replace(/\.[^.]+$/, '');
-  const output = reserveOutputPath({ dir: canonicalOutDir, baseName: base, ext: preset.ext });
-
-  job = new TranscodeJob({
-    ffmpegBin,
-    input: canonicalInput,
-    output,
-    reservedOutput: true,
-    presetKey,
-    duration,
-    inputBitrate,
-    encoders: encoder,
+  return await jobManager.transcode(payload, {
     onProgress: (p) => {
       if (!e.sender.isDestroyed()) e.sender.send('progress', p);
     },
   });
-
-  try {
-    const result = await job.run();
-    producedOutputs.add(normalizePathKey(result.output));
-    return result;
-  } finally {
-    job = null;
-  }
 });
 
 handleTrusted('cancel', () => {
-  job?.cancel();
+  jobManager.cancel();
 });
 
 handleTrusted('set-batch-running', (_e, active) => {
@@ -286,11 +335,13 @@ handleTrusted('get-promo', async () => {
   if (timer.unref) timer.unref();
   try {
     const res = await fetch(PROMO_URL, {
+      redirect: 'error',
       headers: { Accept: 'application/json', 'User-Agent': `ssakssak-compressor/${app.getVersion()}` },
       signal: controller.signal,
     });
     if (!res.ok) return { ok: false };
-    const data = await res.json();
+    if (res.url && !isAllowedExternalUrl(res.url)) return { ok: false };
+    const data = await readLimitedJson(res, MAX_PROMO_RESPONSE_BYTES);
     const promo = sanitizePromoPayload(data);
     if (!promo) return { ok: false };
     return { ok: true, promo };

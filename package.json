@@ -7,10 +7,11 @@
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node --test tests/*.test.cjs tests/*.test.js",
     "build": "electron-builder"
   },
   "devDependencies": {
-    "electron": "^33.3.2",
+    "electron": "^45.7.0",
     "electron-builder": "^26.0.12"
   },
   "build": {
@@ -64,7 +65,7 @@
     }
   },
   "allowScripts": {
-    "electron@33.4.11": true
+    "electron@45.7.0": true
   },
   "dependencies": {
     "electron-updater": "^6.8.9"

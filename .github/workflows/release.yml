@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Windows installer and publish release
+    name: Test, verify FFmpeg, build Windows installer and publish release
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -31,15 +31,61 @@ jobs:
           $tag = "${{ github.ref_name }}" -replace '^v',''
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($tag -ne $pkg) { throw "tag $tag != package.json $pkg — bump version first" }
+          "APP_VERSION=$pkg" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Download LGPL FFmpeg binaries
+      - name: Run unit tests
+        run: npm test
+
+      - name: Download and SHA-256 verify pinned LGPL FFmpeg binaries
         shell: pwsh
-        run: ./scripts/fetch-ffmpeg.ps1
+        run: |
+          ./scripts/fetch-ffmpeg.ps1
+          ./scripts/fetch-ffmpeg.ps1 -VerifyOnly
 
       - name: Build installer and publish to GitHub Releases
         run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create versioned installer copy and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ver = $env:APP_VERSION
+          $fixed = "release/SsakSsak-Compressor-Setup.exe"
+          $versioned = "release/SsakSsak-Compressor-Setup-$ver.exe"
+          if (-not (Test-Path -LiteralPath $fixed)) { throw "Missing installer: $fixed" }
+          Copy-Item -LiteralPath $fixed -Destination $versioned -Force
+
+          $provenanceSrc = "resources/bin/ffmpeg-provenance.json"
+          $provenanceDst = "release/ffmpeg-provenance.json"
+          if (Test-Path -LiteralPath $provenanceSrc) {
+            Copy-Item -LiteralPath $provenanceSrc -Destination $provenanceDst -Force
+          }
+
+          $files = @(
+            $fixed,
+            $versioned,
+            "release/latest.yml",
+            $provenanceDst
+          ) | Where-Object { Test-Path -LiteralPath $_ }
+
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $f)"
+          }
+          $lines | Set-Content -LiteralPath "release/SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Upload versioned installer, provenance, and SHA256SUMS.txt
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = $env:APP_VERSION
+          gh release upload "${{ github.ref_name }}" `
+            "release/SsakSsak-Compressor-Setup-$ver.exe" `
+            "release/SHA256SUMS.txt" `
+            "release/ffmpeg-provenance.json" `
+            --clobber

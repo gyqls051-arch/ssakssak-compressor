@@ -300,6 +300,19 @@ test('truncated source shows the measured lengths and stays retryable', async ()
   assert.deepEqual(cut.children[1].children.map((el) => el.textContent), ['읽힌 부분 4.0초', '없는 부분 6.0초']);
 });
 
+test('a source removed after it was added is reported as missing', async () => {
+  const { document, ssak } = finishedSetup({
+    transcode: async () => ({ ok: false, message: "Error invoking remote method 'transcode': Error: 입력 파일을 찾을 수 없습니다" }),
+  });
+  const api = await boot(document, ssak);
+  await api.runBatch();
+  const [item] = api.getQueue();
+  assert.equal(item.state, '실패');
+  assert.equal(item.errorInfo.title, '원본 영상 파일을 찾을 수 없어요');
+  assert.match(item.errorInfo.cause, /이동하거나 삭제/);
+  assert.match(item.errorInfo.next, /다시 추가/);
+});
+
 test('clearing the list asks first and Escape keeps it', async () => {
   const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
   const api = await boot(document, ssak);

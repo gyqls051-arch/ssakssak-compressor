@@ -268,6 +268,14 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
+  if (errorCode === 'ENOENT' || low.includes('입력 파일을 찾을 수 없습니다') || low.includes('enoent')) {
+    return {
+      title: '원본 영상 파일을 찾을 수 없어요',
+      cause: '압축하는 사이에 파일이 이동하거나 삭제되었거나, 외장 드라이브 연결이 끊겼을 수 있습니다.',
+      next: '파일 위치를 확인한 뒤 다시 추가해 주세요.',
+      raw,
+    };
+  }
   if (low.includes('no space left') || low.includes('enospc') || low.includes('disk full')) {
     return {
       title: '저장 공간이 부족해 압축을 마치지 못했어요',

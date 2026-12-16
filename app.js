@@ -69,7 +69,6 @@ let fitReqSeq = 0;
 let updatePrefsState = { auto_check_enabled: true, snooze_until: null, skipped_version: null };
 let currentUpdateLatestVersion = '';
 let cancelRequested = false;
-const cancelledAnalysisPaths = new Set();
 let lastPersistNotice = { key: '', at: 0 };
 let pendingPersistNotice = '';
 
@@ -126,7 +125,24 @@ function persistenceDropMessage(result) {
   return `작업 저장 한도(${limit}) 때문에 ${parts.join('와 ')}를 저장 목록에서 제외했어요. 현재 화면의 작업 상태는 그대로입니다.`;
 }
 
+// 분석처럼 잦은 변화는 모아서 저장한다. 창이 닫힐 때 남은 것은 pagehide 에서 저장한다.
+const PERSIST_DELAY_MS = 500;
+let persistTimer = null;
+function schedulePersist() {
+  persistTimer ??= setTimeout(persistQueue, PERSIST_DELAY_MS);
+}
+
+function flushPersist() {
+  if (persistTimer === null) return;
+  clearTimeout(persistTimer);
+  persistTimer = null;
+  ssak.saveJobsNow?.(serializeQueue());
+}
+globalThis.addEventListener?.('pagehide', flushPersist);
+
 function persistQueue() {
+  clearTimeout(persistTimer);
+  persistTimer = null;
   if (typeof ssak.saveJobs !== 'function') return;
   try {
     void ssak.saveJobs(serializeQueue()).then((result) => {
@@ -246,9 +262,9 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
   }
   if (errorCode === 'NO_DURATION' || errorCode === 'NO_BITRATE' || low.includes('비트레이트 계산을 위한 영상 길이') || low.includes('비트레이트 정보가 없습니다')) {
     return {
-      title: '영상 길이 또는 비트레이트를 확인하지 못했어요',
-      cause: '원본 파일 메타데이터가 누락되었거나 손상된 영상일 수 있습니다.',
-      next: '유튜브 1080p 또는 웹 미리보기 720p 프리셋으로 시도해 보세요.',
+      title: '영상 길이를 알 수 없어 크기를 맞추지 못했어요',
+      cause: '파일에 길이가 적혀 있지 않고, 직접 재는 것도 되지 않았어요. 녹화가 덜 끝났거나 손상된 파일일 수 있습니다.',
+      next: '길이를 몰라도 되는 ‘유튜브 1080p’나 ‘웹 720p’를 골라 다시 시도해 주세요.',
       raw,
     };
   }
@@ -436,7 +452,7 @@ function updateControls() {
     dropHint.textContent = 'MP4, MKV, MOV, AVI, WEBM. 여러 개를 한꺼번에 넣어도 돼요';
   }
   renderStatus();
-  void updatePreWarnings();
+  schedulePreWarnings();
 }
 
 async function updatePreWarnings() {
@@ -557,6 +573,7 @@ function makeCardElement(q) {
     if (running) return;
     const next = el.nextElementSibling || el.previousElementSibling;
     queue = queue.filter((item) => item !== q);
+    dropAnalysis([q]);
     el.remove();
     persistQueue();
     updateControls();
@@ -779,8 +796,65 @@ async function retryTerminalItem(q) {
   await runBatch([q]);
 }
 
+// 영상 분석은 몇 개씩만 돌린다. 압축이 기다리는 영상은 줄 맨 앞으로 온다.
+const ANALYSIS_LIMIT = 4;
+const analysisWaiting = []; // { q, resolve }
+let analysisActive = 0;
+
+function analyze(q, { first = false } = {}) {
+  if (!q.analysis) {
+    q.analysis = new Promise((resolve) => { analysisWaiting.push({ q, resolve }); });
+  }
+  if (first) {
+    const at = analysisWaiting.findIndex((job) => job.q === q);
+    if (at > 0) analysisWaiting.unshift(...analysisWaiting.splice(at, 1));
+  }
+  const result = q.analysis;
+  pumpAnalysis();
+  return result;
+}
+
+function pumpAnalysis() {
+  while (analysisActive < ANALYSIS_LIMIT && analysisWaiting.length) {
+    const { q, resolve } = analysisWaiting.shift();
+    analysisActive++;
+    void probeItem(q).catch(() => false).then((ok) => {
+      analysisActive--;
+      q.analysis = null;
+      resolve(ok);
+      pumpAnalysis();
+    });
+  }
+}
+
+// 기다리던 분석은 빼고, 이미 도는 분석은 멈춘다.
+function dropAnalysis(items) {
+  const dropped = new Set(items);
+  for (let i = analysisWaiting.length - 1; i >= 0; i--) {
+    if (!dropped.has(analysisWaiting[i].q)) continue;
+    const [{ q, resolve }] = analysisWaiting.splice(i, 1);
+    q.analysis = null;
+    resolve(false);
+  }
+  for (const q of dropped) {
+    if (!q.probing) continue;
+    q.analysisStopped = true;
+    void ssak.cancelProbe?.(q.path);
+  }
+}
+
+// 분석이 하나 끝날 때마다 목록 전체를 다시 계산하지 않도록 모은다.
+let preWarnTimer = null;
+function schedulePreWarnings() {
+  preWarnTimer ??= setTimeout(() => {
+    preWarnTimer = null;
+    void updatePreWarnings();
+  }, 200);
+}
+
 async function probeItem(q) {
   q.probing = true;
+  q.analysisStopped = false;
   q.info = null;
   q.errorInfo = null;
   if (q.state === '실패') q.state = '대기';
@@ -793,11 +867,11 @@ async function probeItem(q) {
     q.preFit = await computeFitForItem(getSelectedPreset(), info);
     q.restored = false;
     renderItem(q);
-    persistQueue();
-    void updatePreWarnings();
+    schedulePersist();
+    schedulePreWarnings();
     return true;
   } catch (err) {
-    if (cancelRequested || cancelledAnalysisPaths.has(q.path)) {
+    if (cancelRequested || q.analysisStopped) {
       q.state = '취소';
       q.outMsg = '압축이 중단되었어요';
       q.errorInfo = null;
@@ -808,12 +882,11 @@ async function probeItem(q) {
     }
     q.updatedAt = Date.now();
     renderItem(q);
-    persistQueue();
+    schedulePersist();
     updateControls();
     return false;
   } finally {
     q.probing = false;
-    cancelledAnalysisPaths.delete(q.path);
   }
 }
 
@@ -821,8 +894,8 @@ async function retrySingleItem(q) {
   if (running) return;
   // Re-probe first if previous failure happened during probe (Minor 8)
   if (!q.info || q.info.error) {
-    const ok = await probeItem(q);
-    if (!ok) return;
+    const ok = await analyze(q, { first: true });
+    if (!ok || !queue.includes(q)) return;
   }
   await runBatch([q]);
 }
@@ -839,13 +912,8 @@ function addFiles(paths) {
     renderItem(item);
   }
   updateControls();
-  if (added.length) persistQueue();
-
-  for (const q of added) {
-    if (!q.probing) {
-      void probeItem(q);
-    }
-  }
+  if (added.length) schedulePersist();
+  for (const q of added) void analyze(q);
 }
 
 function markBatchItemCancelled(q) {
@@ -903,7 +971,7 @@ async function runBatch(targets) {
       break;
     }
     if (!q.info || q.info.error) {
-      const probed = await probeItem(q);
+      const probed = await analyze(q, { first: true });
       if (cancelRequested) {
         markBatchItemCancelled(q);
         cancelled = true;
@@ -1263,9 +1331,10 @@ cancelBtn.addEventListener('click', async () => {
   });
   if (ok && running) {
     cancelRequested = true;
-    for (const q of queue) {
-      if (q.probing) cancelledAnalysisPaths.add(q.path);
-    }
+    const waiting = analysisWaiting.map((job) => job.q);
+    for (const q of waiting) markBatchItemCancelled(q);
+    dropAnalysis(queue);
+    for (const q of waiting) renderItem(q);
     void ssak.cancel();
   }
 });
@@ -1279,6 +1348,7 @@ clearBtn.addEventListener('click', async () => {
     confirmLabel: '목록에서 지우기',
   });
   if (!ok || running) return;
+  dropAnalysis(queue);
   queue = [];
   list.textContent = '';
   summaryBanner.hidden = true;
@@ -1358,6 +1428,7 @@ ssak.onProgress((p) => {
     curQ.pct = Math.round((p.ratio || 0) * 100);
     if (stateChanged) persistQueue();
   } else {
+    curQ.stageMsg = p.stage === 'measure' ? p.message : '';
     curQ.pct = Math.round((p.ratio || 0) * 100);
   }
   renderItem(curQ);

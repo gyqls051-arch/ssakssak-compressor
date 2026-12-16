@@ -609,6 +609,7 @@ handleTrusted('probe', async (_e, filePath) => {
   if (!ffprobeBin) throw new Error('ffprobe.exe를 찾을 수 없습니다 (resources/bin)');
   const canonicalInput = validateMediaInputPath(filePath);
   const controller = new AbortController();
+  controller.inputPath = filePath;
   activeProbeControllers.add(controller);
   try {
     const info = await runFfprobe(ffprobeBin, canonicalInput, { signal: controller.signal });
@@ -622,6 +623,13 @@ handleTrusted('probe', async (_e, filePath) => {
     };
   } finally {
     activeProbeControllers.delete(controller);
+  }
+});
+
+// 목록에서 지운 영상의 분석만 멈춘다.
+handleTrusted('cancel-probe', (_e, filePath) => {
+  for (const controller of activeProbeControllers) {
+    if (controller.inputPath === filePath) controller.abort();
   }
 });
 
@@ -667,7 +675,7 @@ handleTrusted('set-batch-running', (_e, active) => {
   batchRunning = Boolean(active);
 });
 
-handleTrusted('save-jobs', (_e, items) => {
+function saveJobs(items) {
   if (!Array.isArray(items)) return { ok: false, reason: 'invalid' };
   try {
     const persisted = persistJobs(items);
@@ -675,6 +683,18 @@ handleTrusted('save-jobs', (_e, items) => {
   } catch (err) {
     console.warn('[jobs] failed to persist queue:', err?.message || err);
     return { ok: false, reason: 'write_failed' };
+  }
+}
+
+handleTrusted('save-jobs', (_e, items) => saveJobs(items));
+
+ipcMain.on('save-jobs-now', (event, items) => {
+  try {
+    assertTrustedSender(event, win, allowedAppUrl);
+    event.returnValue = saveJobs(items);
+  } catch (err) {
+    console.warn('[jobs] final save refused:', err?.message || err);
+    event.returnValue = { ok: false, reason: 'refused' };
   }
 });
 

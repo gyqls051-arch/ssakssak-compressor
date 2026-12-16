@@ -5,11 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const { spawn, spawnSync } = require('node:child_process');
 
 const { TranscodeManager } = require('../electron/job-manager');
 const { TempRegistry } = require('../electron/temp-registry');
-const { assessStreamIntegrity, sourceStreamSpan, STREAM_MAP_RE } = require('../electron/integrity');
+const { TranscodeJob, measureDuration } = require('../electron/transcode');
+const { assessStreamIntegrity, sourceStreamSpan, PREMATURE_END_RE, STREAM_MAP_RE } = require('../electron/integrity');
 
 const ROOT = path.resolve(__dirname, '..');
 const FFMPEG = path.join(ROOT, 'resources', 'bin', 'ffmpeg.exe');
@@ -187,33 +189,191 @@ test('검증 직전에 강제 종료돼도 다음 실행 때 임시 파일만 �
   assert.deepEqual(JSON.parse(fs.readFileSync(registryFile, 'utf8')).items, []);
 });
 
-test('임시 파일 장부: 바꿔치기 된 파일, 조작된 경로, 쓰는 중인 파일은 지우지 않는다', () => {
+// 이미 끝난 다른 실행이 남긴 것처럼 장부와 임시 파일을 만든다.
+function leaveTemps(registryFile, work, count) {
+  const r = spawnSync(process.execPath, ['-e', `
+    const { TempRegistry } = require(${JSON.stringify(path.join(ROOT, 'electron/temp-registry.js'))});
+    const registry = new TempRegistry({ file: ${JSON.stringify(registryFile)} });
+    const temps = [];
+    for (let i = 0; i < ${count}; i++) temps.push(registry.create(${JSON.stringify(work)}, '.mp4').path);
+    console.log(JSON.stringify(temps));`], { windowsHide: true, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+function swapFile(target, contents = '사용자 파일') {
+  const other = path.join(path.dirname(target), `swap-${path.basename(target)}`);
+  fs.writeFileSync(other, contents);
+  fs.renameSync(other, target);
+}
+
+test('임시 파일 장부: 바꿔치기 된 파일과 조작된 경로는 지우지 않는다', () => {
   const work = path.join(dir, '장부');
   fs.mkdirSync(work);
   const file = path.join(work, 'registry.json');
-  const temp = (hex) => path.join(work, `.ssak_tmp_10_${hex.repeat(12)}.mp4`);
-
-  const first = new TempRegistry({ file });
-  for (const hex of ['a', 'b', 'c']) first.claim(temp(hex));
-  assert.deepEqual(first.sweep(), { removed: 0, pending: 0 }, '이번 실행이 쓰는 파일은 남긴다');
-  fs.unlinkSync(temp('a'));
-  first.release(temp('a'));
-  // 같은 경로에 다른 파일이 들어온 경우
-  fs.writeFileSync(path.join(work, 'new'), '사용자 파일');
-  fs.renameSync(path.join(work, 'new'), temp('b'));
+  const [gone, swapped, left] = leaveTemps(file, work, 3);
+  fs.unlinkSync(gone);
+  swapFile(swapped);
 
   const user = path.join(work, '가족영상.mp4');
   fs.writeFileSync(user, '사용자 파일');
   const st = fs.statSync(user, { bigint: true });
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal(raw.items.length, 2);
+  assert.equal(raw.items.length, 3);
   raw.items.push({ path: user, id: `${st.dev}:${st.ino}` }, null, { path: 3 });
   fs.writeFileSync(file, JSON.stringify(raw));
 
   assert.deepEqual(new TempRegistry({ file }).sweep(), { removed: 1, pending: 0 });
-  assert.equal(fs.existsSync(temp('c')), false);
-  assert.equal(fs.readFileSync(temp('b'), 'utf8'), '사용자 파일');
+  assert.equal(fs.existsSync(left), false);
+  assert.equal(fs.readFileSync(swapped, 'utf8'), '사용자 파일');
   assert.equal(fs.readFileSync(user, 'utf8'), '사용자 파일');
   fs.writeFileSync(file, '{깨진 장부');
   assert.deepEqual(new TempRegistry({ file }).sweep(), { removed: 0, pending: 0 });
+});
+
+test('임시 파일 장부: 정션이나 .. 를 거친 경로로는 다른 폴더의 파일을 지우지 않는다', () => {
+  const work = path.join(dir, '정션');
+  const real = path.join(work, '진짜');
+  fs.mkdirSync(real, { recursive: true });
+  const file = path.join(work, 'registry.json');
+  const [temp] = leaveTemps(file, real, 1);
+  const [entry] = JSON.parse(fs.readFileSync(file, 'utf8')).items;
+  const link = path.join(work, '연결');
+  fs.symlinkSync(real, link, 'junction');
+  const name = path.basename(temp);
+  for (const forged of [path.join(link, name), `${real}${path.sep}..${path.sep}진짜${path.sep}${name}`]) {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, items: [{ path: forged, id: entry.id }] }));
+    assert.equal(new TempRegistry({ file }).sweep().removed, 0, forged);
+    assert.equal(fs.existsSync(temp), true, forged);
+  }
+  // 작업하던 폴더가 통째로 정션으로 바뀐 경우
+  const moved = path.join(work, '옮김');
+  fs.renameSync(real, moved);
+  fs.symlinkSync(moved, real, 'junction');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, items: [entry] }));
+  assert.equal(new TempRegistry({ file }).sweep().removed, 0);
+  assert.equal(fs.existsSync(path.join(moved, name)), true);
+});
+
+test('임시 파일 장부: 살아 있는 다른 실행이 쓰는 파일은 남기고, 서로의 기록도 지우지 않는다', async (t) => {
+  const work = path.join(dir, '두실행');
+  fs.mkdirSync(work);
+  const file = path.join(work, 'registry.json');
+  const child = spawn(process.execPath, ['-e', `
+    const { TempRegistry } = require(${JSON.stringify(path.join(ROOT, 'electron/temp-registry.js'))});
+    console.log(new TempRegistry({ file: ${JSON.stringify(file)} }).create(${JSON.stringify(work)}, '.mp4').path);
+    setInterval(() => {}, 1000);`], { windowsHide: true });
+  t.after(() => child.kill('SIGKILL')); // 중간에 실패해도 남지 않게 한다
+  const theirs = await new Promise((resolve) => child.stdout.once('data', (c) => resolve(String(c).trim())));
+
+  const mine = new TempRegistry({ file });
+  const temp = mine.create(work, '.mp4');
+  assert.deepEqual(mine.sweep(), { removed: 0, pending: 1 });
+  // 같은 프로세스의 다른 장부가 만든 파일도 쓰는 중으로 본다.
+  assert.deepEqual(new TempRegistry({ file }).sweep(), { removed: 0, pending: 2 });
+  assert.equal(fs.existsSync(theirs) && fs.existsSync(temp.path), true);
+  assert.equal(await mine.remove(temp), 'gone');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).items.map((e) => e.path), [theirs]);
+
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  child.kill('SIGKILL');
+  await exited;
+  assert.deepEqual(mine.sweep(), { removed: 1, pending: 0 });
+  assert.equal(fs.existsSync(theirs), false);
+});
+
+test('이미 있는 이름에는 쓰지 않고 다른 이름을 고른다', () => {
+  const work = path.join(dir, '겹침');
+  fs.mkdirSync(work);
+  let taken = null;
+  const fsModule = { ...fs, openSync(target, flags) {
+    if (!taken) { taken = target; fs.writeFileSync(target, '사용자 파일'); }
+    return fs.openSync(target, flags);
+  } };
+  const registry = new TempRegistry({ fsModule });
+  const temp = registry.create(work, '.mp4');
+  assert.notEqual(temp.path, taken);
+  assert.equal(registry.removeSync(temp), 'gone');
+  assert.equal(fs.readFileSync(taken, 'utf8'), '사용자 파일');
+});
+
+// 임시 파일이 남의 파일로 바뀌는 순간마다: 검증 중 취소, 검증 뒤 저장, 인코더 실패, 강제 정리
+for (const when of ['검증 중 취소', '저장 직전', '인코더 실패', '강제 정리']) {
+  test(`작업 중 바뀐 파일은 지우지도 결과로 내놓지도 않는다: ${when}`, async () => {
+    const work = path.join(dir, `바뀜 ${when}`);
+    fs.mkdirSync(work);
+    const input = path.join(work, '영상.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const used = [];
+    const spawnImpl = (_bin, args) => {
+      const proc = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), exitCode: 0 });
+      const target = args.at(-1);
+      used.push(target);
+      setImmediate(() => {
+        if (when === '인코더 실패' && used.length === 1) { swapFile(target); proc.emit('close', 1); return; }
+        fs.writeFileSync(target, 'encoded');
+        proc.emit('close', 0);
+      });
+      return proc;
+    };
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake', input, output: path.join(work, '영상_압축.mp4'), presetKey: 'web-720p', duration: 1,
+      encoders: ['h264_mf', 'libopenh264'], spawnImpl,
+      probeOutput: async (file) => {
+        if (when !== '인코더 실패' && file === used[0]) {
+          swapFile(file);
+          if (when === '검증 중 취소') job.cancel();
+          if (when === '강제 정리') job.cleanupSync();
+        }
+        return null;
+      },
+    });
+    if (when === '인코더 실패') {
+      assert.equal((await job.run()).ok, true);
+      assert.notEqual(used[0], used[1]);
+    } else {
+      await assert.rejects(job.run(), { code: when === '검증 중 취소' ? 'ABORTED' : 'TEMP_REPLACED' });
+      assert.equal(fs.existsSync(path.join(work, '영상_압축.mp4')), false);
+    }
+    assert.equal(fs.readFileSync(used[0], 'utf8'), '사용자 파일');
+    assert.deepEqual(fs.readdirSync(work).filter((f) => f.startsWith('.ssak_tmp_')), [path.basename(used[0])]);
+  });
+}
+
+test('이름이나 제목에 partial file 이 있어도 잘림으로 보지 않는다', real, async () => {
+  const source = [...video(3), ...sound(3), ...H264, '-metadata', 'title=File ended prematurely: partial file'];
+  for (const name of ['partial file demo.mp4', 'File ended prematurely.mkv']) {
+    const res = await compress(make(name, source), 'web-720p');
+    assert.equal(res.ok, true, res.message);
+    assert.equal(res.integrityWarning, null);
+  }
+  for (const line of [
+    '[in#0/mov,mp4,m4a,3gp,3g2,mj2 @ 000002769c26ca80] stream 1, offset 0x5c445: partial file',
+    '[in#0/matroska,webm @ 000002825d34ca40] File ended prematurely',
+    '[matroska,webm @ 0x55d0c8] File ended prematurely at pos. 1234 (0x4d2)',
+  ]) assert.match(line, PREMATURE_END_RE);
+});
+
+test('길이 정보가 없는 WebM 도 길이를 재서 목표 크기에 맞춘다', real, async () => {
+  const input = make('길이없음목표.webm', [...video(6), ...sound(6), ...VP8], { pipe: 'webm' });
+  assert.ok(Math.abs(await measureDuration(FFMPEG, input) - 6) < 0.3);
+  for (const preset of ['discord-10mb', 'bitrate-half']) {
+    const res = await compress(input, preset);
+    assert.equal(res.ok, true, `${preset}: ${res.code} ${res.message}`);
+    assert.ok(Math.abs(parseFloat(probe(res.output).format.duration) - 6) < 0.3);
+  }
+  const garbage = path.join(dir, '못재는.webm');
+  fs.writeFileSync(garbage, Buffer.alloc(2048));
+  assert.equal(await measureDuration(FFMPEG, garbage), 0);
+  const abort = new AbortController();
+  const measuring = measureDuration(FFMPEG, input, { signal: abort.signal });
+  abort.abort();
+  await assert.rejects(measuring, { code: 'ABORTED' });
+});
+
+test('들어 있지 않은 구성 요소를 라이선스 목록에 적지 않는다', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_LICENSES.md'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.dependencies, undefined);
+  assert.doesNotMatch(text, /electron-updater/);
 });

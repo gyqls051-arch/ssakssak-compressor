@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { TranscodeJob, listPresets, reserveOutputPath } = require('./transcode');
+const { TranscodeJob, listPresets, reserveOutputPath, measureDuration } = require('./transcode');
 const { runFfprobe } = require('./ffprobe');
 const { validateMediaInputPath, validateOutputDir, normalizePathKey } = require('./security');
 
@@ -44,6 +44,7 @@ class TranscodeManager {
     runFfprobeImpl = runFfprobe,
     TranscodeJobClass = TranscodeJob,
     reserveOutputPathImpl = reserveOutputPath,
+    measureDurationImpl = measureDuration,
     tempRegistry = null,
     fsModule = fs,
   }) {
@@ -54,6 +55,7 @@ class TranscodeManager {
     this.runFfprobeImpl = runFfprobeImpl;
     this.TranscodeJobClass = TranscodeJobClass;
     this.reserveOutputPathImpl = reserveOutputPathImpl;
+    this.measureDurationImpl = measureDurationImpl;
     this.tempRegistry = tempRegistry;
     this.fsModule = fsModule;
 
@@ -134,6 +136,16 @@ class TranscodeManager {
       }
 
       const metrics = extractProbeMetrics(info, canonicalInput, this.fsModule);
+      // 길이나 비트레이트로 크기를 정하는 용도인데 파일에 적혀 있지 않으면 직접 잰다.
+      if (info && ((preset.needsDuration && !metrics.duration) || (preset.needsInputBitrate && !metrics.inputBitrate))) {
+        onProgress?.({ seconds: 0, ratio: 0, stage: 'measure', message: '길이가 적혀 있지 않아 직접 재고 있어요' });
+        if (!metrics.duration) {
+          metrics.duration = await this.measureDurationImpl(ffmpegBin, canonicalInput, { signal: abortController.signal });
+        }
+        if (!metrics.inputBitrate && metrics.duration > 0) {
+          metrics.inputBitrate = Math.round((metrics.inputSize * 8) / metrics.duration);
+        }
+      }
       const base = path.basename(canonicalInput).replace(/\.[^.]+$/, '');
       const output = this.reserveOutputPathImpl({
         dir: canonicalOutDir,

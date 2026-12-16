@@ -6,9 +6,10 @@
 // 원본 스트림 ↔ 결과 스트림끼리만 비교한다.
 
 const MP4_FAMILY = new Set(['mov', 'mp4', 'm4a', '3gp', '3g2', 'mj2']);
-// 원본 파일이 물리적으로 중간에 끝났을 때 디먹서가 남기는 문구
-const PREMATURE_END_RE = /File ended prematurely|partial file/i;
-const STREAM_MAP_RE = /Stream #0:(\d+)(?:\[[^\]]*\])?(?:\([^)]*\))? -> #0:(\d+)/;
+// 원본 파일이 물리적으로 중간에 끝났을 때 디먹서가 직접 남기는 줄. "[in#0/matroska,webm @ 주소] File ended ..." 처럼
+// 줄 맨 앞부터 맞춘다. 파일 이름이나 제목에 같은 낱말이 들어 있는 줄은 세지 않는다.
+const PREMATURE_END_RE = /^\[[^\]@]+ @ [0-9a-fx]+\] (?:File ended prematurely\b|stream \d+, offset 0x[0-9a-f]+: partial file\s*$)/i;
+const STREAM_MAP_RE = /^\s*Stream #0:(\d+)(?:\[[^\]]*\])?(?:\([^)]*\))? -> #0:(\d+)/;
 
 function finite(value) {
   const numeric = typeof value === 'number' ? value : parseFloat(value);

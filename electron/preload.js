@@ -10,6 +10,7 @@ if (process.contextIsolated) {
     registerInputs: (paths) => ipcRenderer.invoke('register-inputs', paths),
     selectOutputDir: () => ipcRenderer.invoke('select-output-dir'),
     probe: (p) => ipcRenderer.invoke('probe', p),
+    cancelProbe: (p) => ipcRenderer.invoke('cancel-probe', p),
     assessFit: (args) => ipcRenderer.invoke('assess-fit', args),
     transcode: (args) => ipcRenderer.invoke('transcode', args),
     cancel: () => ipcRenderer.invoke('cancel'),
@@ -17,6 +18,8 @@ if (process.contextIsolated) {
     reveal: (p) => ipcRenderer.invoke('reveal', p),
     revealInput: (p) => ipcRenderer.invoke('reveal-input', p),
     saveJobs: (items) => ipcRenderer.invoke('save-jobs', items),
+    // 창이 닫히는 순간에 쓴다. 저장이 끝날 때까지 기다려야 하므로 동기로 보낸다.
+    saveJobsNow: (items) => ipcRenderer.sendSync('save-jobs-now', items),
     saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
     openExternal: (url) => ipcRenderer.invoke('open-external', url),
     checkUpdate: (options) => ipcRenderer.invoke('check-update', options),

@@ -118,6 +118,7 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     BrowserWindow: FakeBrowserWindow,
     ipcMain: {
       handle(channel, fn) { handlers.set(channel, fn); },
+      on(channel, fn) { handlers.set(channel, fn); },
     },
     dialog: {
       showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
@@ -213,6 +214,28 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     }]);
     assert.equal(saveResult.ok, true);
     assert.equal(saveResult.droppedTotal, 0);
+
+    // 창이 닫힐 때 쓰는 동기 저장: 돌아오기 전에 파일이 쓰여 있어야 하고, 다른 창의 요청은 거절한다.
+    const jobsFile = path.join(userData, 'compressor-jobs.json');
+    const beforeNow = fs.readFileSync(jobsFile, 'utf8');
+    const foreign = { sender: {}, senderFrame: {} };
+    handlers.get('save-jobs-now')(foreign, []);
+    assert.equal(foreign.returnValue.ok, false);
+    assert.equal(fs.readFileSync(jobsFile, 'utf8'), beforeNow);
+    const closing = trustedEvent();
+    handlers.get('save-jobs-now')(closing, [...JSON.parse(beforeNow).items, { path: analysisInput, state: '대기' }]);
+    assert.equal(closing.returnValue.ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(jobsFile, 'utf8')).items.length, 2);
+    fs.writeFileSync(jobsFile, beforeNow);
+
+    // 분석 중에 목록에서 지우면 그 영상의 ffprobe 만 멈춘다.
+    holdNextProbes = 1;
+    const removed = handlers.get('probe')(trustedEvent(), analysisInput).catch((error) => error.code);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await handlers.get('cancel-probe')(trustedEvent(), 'G:\\other.mp4');
+    assert.equal(probeProcesses.at(-1).killed, false);
+    await handlers.get('cancel-probe')(trustedEvent(), analysisInput);
+    assert.equal(await removed, 'ABORTED');
 
     const jobsRaw = JSON.parse(fs.readFileSync(path.join(userData, 'compressor-jobs.json'), 'utf8'));
     assert.equal(jobsRaw.items[0].inputOrigin, undefined);

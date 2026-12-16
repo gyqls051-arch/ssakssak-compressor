@@ -113,9 +113,9 @@ async function tick(times = 1) {
   }
 }
 
-async function boot(document, ssak) {
+async function boot(document, ssak, globals = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-  const harnessed = `${source}\n;globalThis.__testApi = { runBatch, persistQueue, getQueue: () => queue, isRunning: () => running };`;
+  const harnessed = `${source}\n;globalThis.__testApi = { runBatch, persistQueue, addFiles, getQueue: () => queue, isRunning: () => running };`;
   const context = vm.createContext({
     document,
     ssak,
@@ -135,7 +135,7 @@ async function boot(document, ssak) {
     Boolean,
     RegExp,
     Error,
-    globalThis: {},
+    globalThis: globals,
   });
 
   vm.runInContext(harnessed, context, { filename: 'app.js' });
@@ -331,4 +331,102 @@ test('screen bundles its own font, icons and licence and asks nothing from outsi
   assert.equal(pkg.name, 'ssakssak-video-compressor');
   assert.equal(pkg.build.nsis.shortcutName, '싹싹김치 비디오 압축기');
   for (const file of [pkg.build.win.icon, pkg.build.nsis.installerSidebar, pkg.build.nsis.installerHeader]) assert.ok(fs.existsSync(path.join(root, file)), file);
+});
+
+// 120개를 넣고 분석을 손으로 하나씩 끝내 본다.
+async function manyFiles() {
+  const { document, ssak, saved } = finishedSetup({ transcode: async () => ({ ok: true, output: 'x', outSize: 1, inputSize: 2 }) });
+  const running = new Map();
+  const stats = { max: 0, started: [], saved, savedNow: [], stopped: [], events: {} };
+  const initial = await ssak.presets();
+  ssak.presets = async () => ({ ...initial, persistedJobs: [] });
+  ssak.probe = (p) => new Promise((resolve, reject) => {
+    running.set(p, { resolve: () => { running.delete(p); resolve({ size: 1000, duration: 10, bitrate: 800 }); }, reject: () => { running.delete(p); reject(new Error('aborted')); } });
+    stats.started.push(p);
+    stats.max = Math.max(stats.max, running.size);
+  });
+  ssak.cancelProbe = async (p) => { stats.stopped.push(p); running.get(p)?.reject(); };
+  ssak.cancel = async () => { for (const job of [...running.values()]) job.reject(); };
+  ssak.saveJobsNow = (items) => { stats.savedNow.push(JSON.parse(JSON.stringify(items))); return { ok: true }; };
+  const api = await boot(document, ssak, { addEventListener: (type, fn) => { stats.events[type] = fn; } });
+  const paths = Array.from({ length: 120 }, (_, i) => `G:\\media\\${i}.mp4`);
+  api.addFiles(paths);
+  return { document, api, running, stats, paths };
+}
+
+test('120 files are analysed four at a time and saved in batches', async () => {
+  const { api, running, stats } = await manyFiles();
+  assert.equal(running.size, 4);
+  while (running.size) {
+    running.values().next().value.resolve();
+    await tick(3);
+  }
+  assert.equal(stats.max, 4);
+  assert.equal(stats.started.length, 120);
+  assert.ok(api.getQueue().every((q) => q.info?.duration === 10));
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.ok(stats.saved.length >= 1 && stats.saved.length <= 5, `저장 ${stats.saved.length}번`);
+  assert.equal(stats.saved.at(-1).length, 120);
+  assert.ok(stats.saved.at(-1).every((item) => item.info));
+});
+
+test('closing the window writes the changes that were still waiting to be saved', async () => {
+  const { running, stats } = await manyFiles();
+  running.get('G:\\media\\0.mp4').resolve();
+  await tick(3);
+  stats.events.pagehide();
+  assert.equal(stats.savedNow.length, 1);
+  assert.equal(stats.savedNow[0].length, 120);
+  assert.equal(stats.savedNow[0][0].info.duration, 10);
+  const before = stats.saved.length;
+  stats.events.pagehide();
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(stats.savedNow.length, 1, '남은 것이 없으면 다시 쓰지 않는다');
+  assert.equal(stats.saved.length, before);
+});
+
+test('files can be removed, cleared or cancelled while analysis is still running', async () => {
+  const { document, api, running, stats, paths } = await manyFiles();
+  const [first, , , , fifth] = api.getQueue();
+  first.refs.removeBtn.click();
+  fifth.refs.removeBtn.click();
+  await tick(3);
+  assert.deepEqual(stats.stopped, [paths[0]], '돌고 있던 분석만 멈춘다');
+  assert.equal(stats.started.includes(paths[4]), false);
+  assert.equal(running.size, 4);
+
+  // 압축을 시작하면 첫 영상의 분석이 먼저 끝나야 한다. 그때 중단하면 기다리던 분석도 멈춘다.
+  const batch = api.runBatch();
+  document.querySelector('#cancelBtn').click();
+  await tick(2);
+  document.querySelector('#modalConfirmBtn').click();
+  await batch;
+  await tick(3);
+  const started = stats.started.length;
+  assert.equal(running.size, 0);
+  assert.equal(api.isRunning(), false);
+  assert.ok(api.getQueue().every((q) => q.state === '취소'));
+  await tick(5);
+  assert.equal(stats.started.length, started);
+
+  const again = await manyFiles();
+  again.document.querySelector('#clearBtn').click();
+  again.document.querySelector('#modalConfirmBtn').click();
+  await tick(5);
+  assert.equal(again.api.getQueue().length, 0);
+  assert.equal(again.stats.started.length, 4);
+  assert.equal(again.running.size, 0);
+});
+
+test('a file waiting in line is analysed first when its compression starts', async () => {
+  const { api, running, stats, paths } = await manyFiles();
+  const last = api.getQueue().at(-1);
+  const batch = api.runBatch([last]);
+  running.get(paths[0]).resolve();
+  await tick(3);
+  assert.equal(stats.started.at(-1), paths[119]);
+  assert.ok(stats.max <= 4);
+  running.get(paths[119]).resolve();
+  await batch;
+  assert.equal(last.state, '완료');
 });

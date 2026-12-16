@@ -308,6 +308,8 @@ test('clearing the list asks first and Escape keeps it', async () => {
   document.querySelector('#clearBtn').click();
   assert.equal(modal.hidden, false);
   assert.equal(document.activeElement, document.querySelector('#modalStayBtn'));
+  modal.click();
+  assert.equal(modal.hidden, false);
   document.dispatch('keydown', { key: 'Escape' });
   await tick(2);
   assert.equal(modal.hidden, true);
@@ -316,6 +318,28 @@ test('clearing the list asks first and Escape keeps it', async () => {
   document.querySelector('#modalConfirmBtn').click();
   await tick(2);
   assert.equal(api.getQueue().length, 0);
+});
+
+test('a fast second click does not remove the next file or open duplicate external pages', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  const opened = [];
+  ssak.openExternal = (url) => { opened.push(url); };
+  const api = await boot(document, ssak);
+  const [first, second] = api.getQueue();
+
+  first.refs.removeBtn.click();
+  const afterFirstRemove = api.getQueue().length;
+  second.refs.removeBtn.dispatch('click', { detail: 2 });
+  assert.equal(api.getQueue().length, afterFirstRemove);
+  second.refs.removeBtn.dispatch('click', { detail: 1 });
+  assert.equal(api.getQueue().length, afterFirstRemove - 1);
+
+  for (const selector of ['#downloadUpdateBtn', '#openReleaseBtn', '#adbar']) {
+    const el = document.querySelector(selector);
+    el.dispatch('click', { detail: 1 });
+    el.dispatch('click', { detail: 2 });
+  }
+  assert.equal(opened.length, 3);
 });
 
 test('screen bundles its own font, icons and licence and asks nothing from outside', () => {

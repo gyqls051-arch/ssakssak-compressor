@@ -309,9 +309,11 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
 }
 
 // 대화상자가 열려 있는 동안 뒤쪽 화면은 누르거나 Tab 으로 갈 수 없다.
+const BACKDROP_CLICK_GRACE_MS = 500;
+
 function openLayer(el, focusTarget, onEscape) {
   for (const layer of openLayers) layer.el.inert = true;
-  openLayers.push({ el, returnTo: document.activeElement, onEscape });
+  openLayers.push({ el, returnTo: document.activeElement, onEscape, openedAt: Date.now() });
   appRoot.inert = true;
   el.hidden = false;
   focusTarget.focus();
@@ -327,6 +329,12 @@ function closeLayer(el) {
   else appRoot.inert = false;
   if (canFocus(returnTo)) returnTo.focus();
   else if (!top) focusFallback();
+}
+
+function backdropClickSettled(el, event) {
+  if (event?.detail > 1) return false;
+  const layer = openLayers.find((item) => item.el === el);
+  return !layer || Date.now() - layer.openedAt >= BACKDROP_CLICK_GRACE_MS;
 }
 
 function canFocus(target) {
@@ -369,7 +377,7 @@ function closeConfirmModal(confirmed) {
 modalStayBtn.addEventListener('click', () => closeConfirmModal(false));
 modalConfirmBtn.addEventListener('click', () => closeConfirmModal(true));
 confirmModal.addEventListener('click', (e) => {
-  if (e.target === confirmModal) closeConfirmModal(false);
+  if (e.target === confirmModal && backdropClickSettled(confirmModal, e)) closeConfirmModal(false);
 });
 
 const closeSettings = () => closeLayer(settingsModal);
@@ -379,7 +387,7 @@ settingsBtn.addEventListener('click', () => {
 });
 closeSettingsBtn.addEventListener('click', closeSettings);
 settingsModal.addEventListener('click', (e) => {
-  if (e.target === settingsModal) closeSettings();
+  if (e.target === settingsModal && backdropClickSettled(settingsModal, e)) closeSettings();
 });
 
 function presetName(preset) {
@@ -569,8 +577,8 @@ function makeCardElement(q) {
   const removeBtn = makeButton('icon-btn', 'x', '');
   removeBtn.setAttribute('aria-label', `${fileName} 목록에서 지우기`);
   removeBtn.title = '목록에서 지우기 (파일은 그대로 남아요)';
-  removeBtn.addEventListener('click', () => {
-    if (running) return;
+  removeBtn.addEventListener('click', (event) => {
+    if (running || event.detail > 1) return;
     const next = el.nextElementSibling || el.previousElementSibling;
     queue = queue.filter((item) => item !== q);
     dropAnalysis([q]);
@@ -1360,8 +1368,8 @@ clearBtn.addEventListener('click', async () => {
 updateBtn.addEventListener('click', () => {
   if (updateBtn.getAttribute('aria-disabled') !== 'true') void handleCheckUpdate();
 });
-downloadUpdateBtn.addEventListener('click', () => { ssak.openExternal(latestReleaseUrl); });
-openReleaseBtn.addEventListener('click', () => { ssak.openExternal(latestReleaseUrl); });
+downloadUpdateBtn.addEventListener('click', (event) => { if (event.detail > 1) return; ssak.openExternal(latestReleaseUrl); });
+openReleaseBtn.addEventListener('click', (event) => { if (event.detail > 1) return; ssak.openExternal(latestReleaseUrl); });
 
 if (autoUpdateCheck) {
   autoUpdateCheck.addEventListener('change', async () => {
@@ -1408,7 +1416,8 @@ if (typeof ssak.onUpdateCheckResult === 'function') {
   });
 }
 
-function openAd() {
+function openAd(event) {
+  if (event?.detail > 1) return;
   ssak.openExternal(adUrl);
 }
 adbar.addEventListener('click', openAd);

@@ -28,6 +28,8 @@ function createTranscodeError(message, code, extra = {}) {
 }
 
 function formatMB(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
@@ -1022,8 +1024,8 @@ class TranscodeJob {
             retryRun = await this._runWithEncoders(retryPlan, 'retry');
             const retryWarning = await this._checkIntegrity(retryRun);
             const retrySize = this.fsModule.statSync(retryRun.temp.path).size;
-            retried = true;
             if (retrySize < finalSize) {
+              retried = true;
               await this._discard(chosen);
               chosen = retryRun.temp;
               integrityWarning = retryWarning;

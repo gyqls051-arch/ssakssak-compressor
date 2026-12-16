@@ -388,6 +388,46 @@ test('M1: TranscodeJob flags largerThanInput with honest warning when output gro
   }
 });
 
+test('retry is not reported as kept when the second pass fails to shrink the file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-retry-not-kept-'));
+  try {
+    const input = path.join(dir, 'tiny.mp4');
+    fs.writeFileSync(input, Buffer.alloc(500 * 1024));
+    const output = reserveOutputPath({ dir, baseName: 'tiny', ext: '.mp4' });
+
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(700 * 1024));
+        proc.emit('close', 0);
+      },
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(750 * 1024));
+        proc.emit('close', 0);
+      },
+    ]);
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'kakao-300mb',
+      duration: 5,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+
+    const result = await job.run();
+    assert.equal(result.ok, true);
+    assert.equal(result.retried, false);
+    assert.equal(result.outSize, 700 * 1024);
+    assert.equal(result.largerThanInput, true);
+    assert.match(result.warning, /700 KB/);
+    assert.match(result.warning, /500 KB/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('M5: TranscodeJob.cancel rejects with structured ABORTED code and cleans up files', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-cancel-code-'));
   try {

@@ -14,7 +14,6 @@ const {
   validateMediaInputPath,
   validateOutputDir,
   isAllowedExternalUrl,
-  sanitizePromoPayload,
   readLimitedJson,
 } = require('../electron/security');
 
@@ -154,9 +153,8 @@ test('validateOutputDir allows original folder or dialog-approved folder and rej
   }
 });
 
-test('isAllowedExternalUrl and sanitizePromoPayload enforce strict HTTPS allowlist', () => {
+test('isAllowedExternalUrl enforces strict HTTPS allowlist', () => {
   assert.ok(isAllowedExternalUrl('https://www.offcut.dev/?utm_source=ssakssak_compressor'));
-  assert.ok(isAllowedExternalUrl('https://ssakkimchi.com/promo.json'));
   assert.ok(isAllowedExternalUrl('https://github.com/gyqls051-arch/ssakssak-compressor/releases'));
   assert.ok(isAllowedExternalUrl('https://github.com/gyqls051-arch/ssakssak-compressor/releases/tag/v1.0.3'));
 
@@ -165,24 +163,7 @@ test('isAllowedExternalUrl and sanitizePromoPayload enforce strict HTTPS allowli
   assert.equal(isAllowedExternalUrl('https://github.com/other/repo/releases'), null);
   assert.equal(isAllowedExternalUrl('https://user:pass@www.offcut.dev/'), null);
   assert.equal(isAllowedExternalUrl('https://127.0.0.1/'), null);
-
-  const validPromo = sanitizePromoPayload({
-    banner: {
-      enabled: true,
-      title: 'OFFCUT STUDIO',
-      desc: '프리미어 프로 컷편집 가속기',
-      button: '보러가기',
-      url: 'https://www.offcut.dev/',
-    },
-  });
-  assert.equal(validPromo.enabled, true);
-  assert.equal(validPromo.title, 'OFFCUT STUDIO');
-
-  assert.deepEqual(sanitizePromoPayload({ banner: { enabled: false } }), { enabled: false });
-  assert.equal(
-    sanitizePromoPayload({ banner: { enabled: true, title: 'X', desc: 'Y', url: 'https://evil.example/' } }),
-    null,
-  );
+  assert.equal(isAllowedExternalUrl('https://ssakkimchi.com/promo.json'), null);
 });
 
 test('M2: assertTrustedSender accepts install paths containing [], ~, %, Korean, spaces, and Chromium-style URLs', () => {

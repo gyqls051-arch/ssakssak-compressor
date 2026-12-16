@@ -15,6 +15,8 @@ const {
   computeRetryParams,
   computeTranscodeTimeoutMs,
   encRateArgs,
+  encQualityArgs,
+  mfQualityFromCrf,
   scaleFilter,
   reserveOutputPath,
   MAX_SAFE_VIDEO_KBPS,
@@ -435,6 +437,21 @@ test('M6: advancing time= resets stall watchdog and unknown/long duration is not
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('h264_mf quality presets enable quality rate control and keep YouTube above web quality', () => {
+  assert.deepEqual(encQualityArgs('h264_mf', 23), ['-rate_control', 'quality', '-quality', '70']);
+  assert.deepEqual(encQualityArgs('h264_mf', 28), ['-rate_control', 'quality', '-quality', '50']);
+  assert.ok(mfQualityFromCrf(23) > mfQualityFromCrf(28));
+
+  const ytArgs = PRESET_MAP['youtube-1080p'].buildArgs({ input: 'in.mp4', output: 'out.mp4', enc: 'h264_mf' });
+  const webArgs = PRESET_MAP['web-720p'].buildArgs({ input: 'in.mp4', output: 'out.mp4', enc: 'h264_mf' });
+  assert.ok(ytArgs.includes('-rate_control'));
+  assert.ok(webArgs.includes('-rate_control'));
+  assert.notDeepEqual(
+    ytArgs.slice(ytArgs.indexOf('-rate_control'), ytArgs.indexOf('-rate_control') + 4),
+    webArgs.slice(webArgs.indexOf('-rate_control'), webArgs.indexOf('-rate_control') + 4),
+  );
 });
 
 test('Minor 10: scaleFilter scales portrait videos along long edge with even dimensions', () => {

@@ -107,8 +107,9 @@
   .notice-bar.ok { background: var(--green-bg); border-color: #b9dfc4; color: #19562e; }
   .notice-bar.warn { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber); }
   .notice-bar.err { background: var(--red-bg); border-color: var(--red-line); color: var(--red); }
-  .notice-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-  .notice-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .notice-main { display: flex; align-items: flex-start; gap: 8px; flex: 1; min-width: 0; }
+  .notice-text { white-space: pre-line; min-width: 0; }
+  .notice-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; flex-wrap: wrap; }
 
   /* Drop zone (Empty state & Add more) */
   .drop {
@@ -188,6 +189,25 @@
   select:hover { border-color: var(--accent); }
   select:disabled { opacity: 0.65; cursor: not-allowed; }
   select option { background-color: var(--card); color: var(--ink); }
+
+  .update-setting {
+    margin-top: 9px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  .update-setting input {
+    width: 16px;
+    height: 16px;
+    margin: 1px 0 0;
+    accent-color: var(--accent);
+    flex: none;
+  }
+  .update-setting strong { display: block; color: var(--ink); font-size: 12.5px; }
+  .update-setting small { display: block; margin-top: 1px; font-size: 11.5px; color: var(--muted); }
 
   .row {
     display: flex;
@@ -354,7 +374,9 @@
     border-radius: 10px;
     font-size: 12px;
     line-height: 1.45;
+    white-space: pre-line;
   }
+  .note-action { margin-top: 2px; }
   .card-note.warn { background: var(--amber-bg); border: 1px solid var(--amber-line); color: var(--amber); }
   .card-note.info { background: var(--surface-soft); border: 1px solid var(--line); color: var(--muted); }
 
@@ -412,16 +434,16 @@
   .adbar {
     position: relative;
     overflow: hidden;
-    display: flex;
-    align-items: center;
-    gap: 12px;
+    display: block;
     margin-top: 22px;
-    padding: 12px 16px;
+    padding: 0;
+    border: 1px solid var(--line);
     border-radius: 14px;
     cursor: pointer;
-    background: linear-gradient(108deg, #1b2230, #28324c 58%, #3a4470);
+    background: #1b2230;
     transition: filter .14s ease;
     user-select: none;
+    line-height: 0;
   }
   .adbar[hidden] { display: none; }
   .adbar:hover { filter: brightness(1.07); }
@@ -430,35 +452,28 @@
     font-size: 9px;
     font-weight: 800;
     letter-spacing: .08em;
-    color: rgba(255, 255, 255, .68);
-    border: 1px solid rgba(255, 255, 255, .32);
+    color: rgba(255, 255, 255, .86);
+    border: 1px solid rgba(255, 255, 255, .42);
     border-radius: 4px;
     padding: 0 5px;
     line-height: 1.45;
     vertical-align: middle;
   }
-  .ad-mark {
-    flex: none;
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    background: linear-gradient(150deg, #ff8a4c, #ff5a2e);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 3px 10px rgba(255, 90, 46, .35);
+  .adtag-overlay {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 2;
+    background: rgba(24, 18, 14, .54);
   }
-  .ad-txt { flex: 1; min-width: 0; }
-  .ad-t1 { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 800; color: #fff; letter-spacing: .02em; }
-  .ad-t2 { font-size: 12px; color: #d6dceb; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ad-cta {
-    flex: none;
-    font-size: 12px;
-    font-weight: 700;
-    color: #fff;
-    background: linear-gradient(150deg, #ff8a4c, #ff5a2e);
-    border-radius: 999px;
-    padding: 7px 14px;
+  .ad-banner-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1680 / 200;
+    object-fit: contain;
+    border-radius: inherit;
+    pointer-events: none;
   }
 
   /* Confirm Modal */
@@ -537,10 +552,12 @@
 
   <div class="notice-bar" id="updateBar" role="status" aria-live="polite" hidden>
     <div class="notice-main">
-      <span id="updateText"></span>
+      <span id="updateText" class="notice-text"></span>
     </div>
     <div class="notice-actions">
       <button type="button" class="btn-chip" id="updateRetryBtn" hidden>다시 확인</button>
+      <button type="button" class="btn-chip" id="snoozeUpdateBtn" hidden>7일 동안 안 보기</button>
+      <button type="button" class="btn-chip" id="skipUpdateBtn" hidden>이 버전 건너뛰기</button>
       <button type="button" class="btn-chip" id="openReleaseBtn" hidden>릴리스 페이지 열기</button>
       <button type="button" class="icon-btn" id="closeUpdateBar" aria-label="업데이트 안내 닫기">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -578,6 +595,13 @@
     <div class="controls">
       <label class="field-label" for="preset">압축 프리셋</label>
       <select id="preset" name="preset" autocomplete="off"></select>
+      <label class="update-setting" for="autoUpdateCheck">
+        <input type="checkbox" id="autoUpdateCheck" checked>
+        <span>
+          <strong>앱 시작 시 업데이트 확인</strong>
+          <small>끄면 시작할 때 자동으로 확인하지 않습니다. 수동 확인은 언제든 가능합니다.</small>
+        </span>
+      </label>
 
       <div class="row">
         <button type="button" class="btn btn-primary" id="go" disabled>압축 시작</button>
@@ -599,21 +623,9 @@
     <section id="list" aria-label="압축 대기 및 결과 목록"></section>
   </main>
 
-  <div class="adbar" id="adbar" role="link" tabindex="0" aria-label="OFFCUT STUDIO — 긴 영상, 컷만 쏙쏙 뽑는 프리미어 편집 가속기 (외부 링크)" title="추천 도구 · AD">
-    <div class="ad-mark" aria-hidden="true">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="6" cy="6" r="3"/>
-        <circle cx="6" cy="18" r="3"/>
-        <line x1="20" x2="8.12" y1="4" y2="15.88"/>
-        <line x1="14.47" x2="20" y1="14.48" y2="20"/>
-        <line x1="8.12" x2="12" y1="8.12" y2="12"/>
-      </svg>
-    </div>
-    <div class="ad-txt">
-      <div class="ad-t1"><span id="adTitle" translate="no">OFFCUT STUDIO</span><span class="adtag" aria-hidden="true">AD</span></div>
-      <div class="ad-t2" id="adDesc">긴 영상, 컷만 쏙쏙 뽑는 프리미어 편집 가속기</div>
-    </div>
-    <span class="ad-cta" id="adCta">보러가기</span>
+  <div class="adbar" id="adbar" role="link" tabindex="0" aria-label="광고: OFFCUT STUDIO — 프리미어 프로 컷편집 가속기 (외부 링크)" title="광고 · OFFCUT STUDIO">
+    <span class="adtag adtag-overlay" aria-hidden="true">AD</span>
+    <img class="ad-banner-img" src="assets/banner.png" alt="광고: OFFCUT STUDIO — 프리미어 프로 컷편집 가속기" width="1680" height="200" draggable="false">
   </div>
 
   <div class="modal-backdrop" id="confirmModal" hidden>

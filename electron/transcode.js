@@ -172,13 +172,18 @@ async function detectEncoders(ffmpegBin) {
 }
 
 // 품질 모드 인자 (CRF 계열 프리셋용) — 인코더별 문법이 다르다.
+function mfQualityFromCrf(crf) {
+  const numeric = Number.isFinite(crf) ? crf : 23;
+  return Math.max(1, Math.min(100, Math.round(90 - (numeric - 18) * 4)));
+}
+
 function encQualityArgs(enc, crf) {
   switch (enc) {
     case 'libx264':      return ['-preset', 'medium', '-crf', String(crf)];
     case 'h264_nvenc':   return ['-preset', 'p5', '-rc', 'vbr', '-cq', String(crf)];
     case 'h264_qsv':     return ['-global_quality', String(crf)];
     case 'h264_amf':     return ['-quality', 'balanced', '-rc', 'qvbr', '-qvbr_quality_level', String(crf)];
-    case 'h264_mf':      return ['-quality', '70'];
+    case 'h264_mf':      return ['-rate_control', 'quality', '-quality', String(mfQualityFromCrf(crf))];
     default:             return ['-q:v', String(crf)];
   }
 }
@@ -912,6 +917,8 @@ module.exports = {
   computeRetryParams,
   computeTranscodeTimeoutMs,
   encRateArgs,
+  encQualityArgs,
+  mfQualityFromCrf,
   scaleFilter,
   reserveOutputPath,
   createTempOutputPath,

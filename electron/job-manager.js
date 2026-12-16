@@ -188,6 +188,7 @@ class TranscodeManager {
         cancelled: false,
         code: err?.code || 'TRANSCODE_FAILED',
         message: err?.message || String(err),
+        ...(err?.code === 'INPUT_TRUNCATED' ? { expected: err.expected, actual: err.actual } : {}),
       };
     } finally {
       if (this.activeTask === task) {

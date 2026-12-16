@@ -24,6 +24,7 @@ test('main process cancels renderer analysis probes and trusts only proven user/
   const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-main-test-media-'));
   const handlers = new Map();
   const shellCalls = [];
+  const shellState = { menu: undefined, appId: '' };
   const probeProcesses = [];
   let holdNextProbes = 0;
   let winInstance = null;
@@ -109,7 +110,11 @@ test('main process cancels renderer analysis probes and trusts only proven user/
       whenReady: () => Promise.resolve(),
       getPath: (name) => name === 'userData' ? userData : mediaDir,
       getVersion: () => '1.0.3',
+      setAppUserModelId(id) { shellState.appId = id; },
+      setName() { throw new Error('앱 이름을 바꾸면 설정 폴더가 바뀐다'); },
     },
+    Menu: { setApplicationMenu(menu) { shellState.menu = menu; } },
+    nativeTheme: { shouldUseDarkColors: false, on() {} },
     BrowserWindow: FakeBrowserWindow,
     ipcMain: {
       handle(channel, fn) { handlers.set(channel, fn); },
@@ -164,6 +169,9 @@ test('main process cancels renderer analysis probes and trusts only proven user/
   try {
     loadMain();
     await settleMain();
+
+    assert.equal(shellState.menu, null, '기본 영문 메뉴가 남지 않는다');
+    assert.equal(shellState.appId, require('../package.json').build.appId);
 
     const analysisInput = path.join(mediaDir, 'analysis-target.mp4');
     fs.writeFileSync(analysisInput, Buffer.alloc(2048));

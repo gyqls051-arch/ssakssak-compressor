@@ -349,8 +349,10 @@ function buildTargetSizeArgs({
 const PRESET_MAP = {
   'kakao-300mb': {
     key: 'kakao-300mb',
+    place: '카카오톡',
+    value: '300 MB',
     label: '카카오톡 300MB',
-    description: 'PC 첨부 한도에 맞춤 (안전 마진 적용)',
+    description: 'PC 카카오톡에 붙일 수 있게 300MB 안으로 줄여요',
     ext: '.mp4',
     targetBytes: 300 * 1024 * 1024,
     safetyMargin: DEFAULT_SAFETY_MARGIN,
@@ -365,8 +367,10 @@ const PRESET_MAP = {
 
   'discord-25mb': {
     key: 'discord-25mb',
+    place: '디스코드',
+    value: '25 MB',
     label: '디스코드 25MB',
-    description: '25MB 첨부 한도·중간 용량 공유에 맞춤 (안전 마진 적용)',
+    description: '첨부 한도 25MB 안으로 줄여요',
     ext: '.mp4',
     targetBytes: 25 * 1024 * 1024,
     safetyMargin: DEFAULT_SAFETY_MARGIN,
@@ -381,8 +385,10 @@ const PRESET_MAP = {
 
   'discord-10mb': {
     key: 'discord-10mb',
+    place: '디스코드 무료',
+    value: '10 MB',
     label: '디스코드 10MB (무료)',
-    description: '무료 계정 10MB 한도에 맞춤',
+    description: '무료 계정 첨부 한도 10MB 안으로 줄여요',
     ext: '.mp4',
     targetBytes: 10 * 1024 * 1024,
     safetyMargin: DEFAULT_SAFETY_MARGIN,
@@ -397,8 +403,10 @@ const PRESET_MAP = {
 
   'youtube-1080p': {
     key: 'youtube-1080p',
+    place: '유튜브',
+    value: '1080p',
     label: '유튜브 1080p',
-    description: '1080p 다운스케일, 품질 우선',
+    description: '1080p보다 큰 영상은 1080p로 줄이고, 화질을 먼저 챙겨요',
     ext: '.mp4',
     needs: {},
     buildArgs: ({ input, output, enc }) => [
@@ -412,8 +420,10 @@ const PRESET_MAP = {
 
   'web-720p': {
     key: 'web-720p',
+    place: '웹',
+    value: '720p',
     label: '웹 미리보기 720p',
-    description: '720p 다운스케일, 작은 사이즈',
+    description: '720p보다 큰 영상은 720p로 줄여 가볍게 만들어요',
     ext: '.mp4',
     needs: {},
     buildArgs: ({ input, output, enc }) => [
@@ -427,8 +437,10 @@ const PRESET_MAP = {
 
   'bitrate-half': {
     key: 'bitrate-half',
+    place: '화면 크기 그대로',
+    value: '용량 절반',
     label: '비트레이트 절반',
-    description: '해상도/FPS 유지, 용량만 절반',
+    description: '화면 크기와 프레임 수는 그대로 두고 용량만 절반으로 줄여요',
     ext: '.mp4',
     needs: { inputBitrate: true },
     buildArgs: ({ input, output, inputBitrate, enc }) => {
@@ -447,8 +459,10 @@ const PRESET_MAP = {
 
   'audio-mp3': {
     key: 'audio-mp3',
+    place: '소리만',
+    value: 'MP3',
     label: '오디오만 추출 (MP3)',
-    description: '비디오 제거, MP3 192k',
+    description: '영상은 빼고 소리만 MP3 192kbps로 저장해요',
     ext: '.mp3',
     needs: {},
     buildArgs: ({ input, output }) => [
@@ -624,6 +638,8 @@ function listPresets() {
   return Object.entries(PRESET_MAP).map(([key, p]) => ({
     key,
     label: p.label,
+    place: p.place,
+    value: p.value,
     description: p.description,
     ext: p.ext,
     targetBytes: p.targetBytes || null,
@@ -1010,8 +1026,8 @@ class TranscodeJob {
             ratio: 0,
             stage: 'retry',
             message: finalSize > this.preset.targetBytes
-              ? '목표 용량 초과로 비트레이트를 낮춰 1회 재시도 중…'
-              : '원본보다 커지지 않도록 비트레이트를 낮춰 1회 재시도 중…',
+              ? '목표보다 커서 한 번 더 줄이고 있어요'
+              : '원본보다 커지지 않게 한 번 더 줄이고 있어요',
           });
 
           let retryTmp = null;

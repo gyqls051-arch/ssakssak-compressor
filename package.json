@@ -17,6 +17,7 @@
   "build": {
     "appId": "com.ssakkimchi.compressor",
     "productName": "싹싹김치 비디오 압축기",
+    "copyright": "Copyright (c) 2026 싹싹김치",
     "directories": {
       "output": "release"
     },
@@ -61,7 +62,16 @@
       "installerIcon": "resources/brand/app.ico",
       "uninstallerIcon": "resources/brand/app.ico",
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "installerHeaderIcon": "resources/brand/app.ico",
+      "installerSidebar": "resources/installer/sidebar.bmp",
+      "uninstallerSidebar": "resources/installer/sidebar.bmp",
+      "installerHeader": "resources/installer/header.bmp",
+      "installerLanguages": [
+        "ko_KR"
+      ],
+      "language": "1042",
+      "shortcutName": "싹싹김치 비디오 압축기"
     },
     "publish": {
       "provider": "github",

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, session, screen } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -41,6 +41,31 @@ const {
 } = require('./update-alerts');
 
 const APP_REPO = 'ssakssak-compressor';
+const APP_ID = 'com.ssakkimchi.compressor'; // package.json build.appId 와 같아야 작업 표시줄에서 한 묶음이 된다
+// app.setName 은 부르지 않는다. 설정 폴더 이름이 바뀌어 기존 사용자의 목록과 설정이 끊긴다.
+const TITLEBAR_HEIGHT = 52;
+
+function windowColors() {
+  return nativeTheme.shouldUseDarkColors
+    ? { color: '#242426', symbolColor: '#f4f3f1', background: '#1b1b1d' }
+    : { color: '#f4f3ef', symbolColor: '#19181e', background: '#ffffff' };
+}
+
+function titleBarOverlay() {
+  const { color, symbolColor } = windowColors();
+  return { color, symbolColor, height: TITLEBAR_HEIGHT };
+}
+
+// 기본 영문 메뉴를 없애면서 함께 사라지는 화면 크기 조절(Ctrl + / - / 0)만 남긴다.
+function handleZoomKeys(event, input) {
+  if (input.type !== 'keyDown' || !input.control || input.alt || input.meta) return;
+  const contents = win?.webContents;
+  if (!contents) return;
+  const step = { '+': 0.5, '=': 0.5, '-': -0.5, '0': 0 }[input.key];
+  if (step === undefined) return;
+  event.preventDefault();
+  contents.setZoomLevel(step === 0 ? 0 : Math.max(-1, Math.min(2, contents.getZoomLevel() + step)));
+}
 
 function resolveBinary(name) {
   const local = path.join(__dirname, '..', 'resources', 'bin', name);
@@ -54,6 +79,8 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 }
+app.setAppUserModelId(APP_ID);
+Menu.setApplicationMenu(null);
 
 let win = null;
 let allowedAppUrl = '';
@@ -368,13 +395,16 @@ function createWindow() {
     icon: app.isPackaged
       ? path.join(process.resourcesPath, 'brand', 'app.ico')
       : path.join(__dirname, '..', 'resources', 'brand', 'app.ico'),
-    width: restoredBounds?.width || 800,
-    height: restoredBounds?.height || 700,
+    width: restoredBounds?.width || 900,
+    height: restoredBounds?.height || 760,
     ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
     minWidth: 640,
     minHeight: 540,
-    autoHideMenuBar: true,
-    backgroundColor: '#faf7f1',
+    title: '싹싹김치 비디오 압축기',
+    show: false,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: titleBarOverlay(),
+    backgroundColor: windowColors().background,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -384,6 +414,10 @@ function createWindow() {
       allowRunningInsecureContent: false,
     },
   });
+
+  // 첫 화면이 다 그려진 뒤에 보여 흰 창이 번쩍이지 않게 한다.
+  win.on('ready-to-show', () => win?.show());
+  win.webContents.on('before-input-event', handleZoomKeys);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     const safeUrl = isAllowedExternalUrl(url);
@@ -469,6 +503,11 @@ if (gotSingleInstanceLock) {
 
     // Open window immediately without blocking on hardware encoder probing (Minor 9)
     createWindow();
+    nativeTheme.on('updated', () => {
+      if (!win || win.isDestroyed()) return;
+      win.setTitleBarOverlay(titleBarOverlay());
+      win.setBackgroundColor(windowColors().background);
+    });
 
     if (ffmpegBin) {
       encoderPromise = detectEncoders(ffmpegBin)

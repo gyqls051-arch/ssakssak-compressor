@@ -141,7 +141,9 @@ function sanitizeErrorInfo(raw) {
   const next = cleanString(raw.next, 400);
   const rawLog = cleanString(raw.raw, 8000);
   if (!title && !cause && !next && !rawLog) return null;
-  return { title, cause, next, raw: rawLog };
+  const expected = finiteNumber(raw.lengths?.expected, 0);
+  const actual = finiteNumber(raw.lengths?.actual, 0);
+  return { title, cause, next, raw: rawLog, ...(expected && actual ? { lengths: { expected, actual } } : {}) };
 }
 
 function validPathString(value) {
@@ -158,6 +160,7 @@ function sanitizeJobItem(raw) {
     pct: finiteNumber(raw.pct, 0, 100) ?? 0,
     output: validPathString(raw.output) ? raw.output : null,
     outMsg: cleanString(raw.outMsg, 300),
+    outSize: finiteNumber(raw.outSize, 0) ?? 0,
     warningMsg: cleanString(raw.warningMsg, 800),
     errorInfo: sanitizeErrorInfo(raw.errorInfo),
     presetKey: cleanString(raw.presetKey, 100) || null,

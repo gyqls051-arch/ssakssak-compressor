@@ -72,6 +72,10 @@ class ElementStub {
     this.dispatch('click');
   }
 
+  getBoundingClientRect() { return { top: 0, bottom: 100 }; }
+
+  scrollIntoView() {}
+
   focus() {
     if (this.ownerDocument) this.ownerDocument.activeElement = this;
   }
@@ -83,6 +87,7 @@ function createDocument() {
   const document = {
     activeElement: null,
     createElement(tagName) { return new ElementStub(tagName, document); },
+    createElementNS(_ns, tagName) { return new ElementStub(tagName, document); },
     querySelector(selector) {
       if (!elementsBySelector.has(selector)) {
         elementsBySelector.set(selector, new ElementStub('div', document));
@@ -93,8 +98,12 @@ function createDocument() {
       if (!documentListeners.has(type)) documentListeners.set(type, []);
       documentListeners.get(type).push(listener);
     },
+    dispatch(type, event = {}) {
+      for (const listener of documentListeners.get(type) || []) listener({ preventDefault() {}, ...event });
+    },
     _elementsBySelector: elementsBySelector,
   };
+  document.body = new ElementStub('body', document);
   return document;
 }
 
@@ -102,6 +111,38 @@ async function tick(times = 1) {
   for (let i = 0; i < times; i++) {
     await new Promise((resolve) => setImmediate(resolve));
   }
+}
+
+async function boot(document, ssak) {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  const harnessed = `${source}\n;globalThis.__testApi = { runBatch, persistQueue, getQueue: () => queue, isRunning: () => running };`;
+  const context = vm.createContext({
+    document,
+    ssak,
+    console,
+    setTimeout,
+    clearTimeout,
+    setImmediate,
+    Number,
+    Math,
+    Date,
+    JSON,
+    Promise,
+    Array,
+    Set,
+    Map,
+    String,
+    Boolean,
+    RegExp,
+    Error,
+    globalThis: {},
+  });
+
+  vm.runInContext(harnessed, context, { filename: 'app.js' });
+  await tick(5);
+  const api = context.__testApi || vm.runInContext('globalThis.__testApi', context);
+  assert.ok(api, 'test API was not exposed');
+  return api;
 }
 
 test('renderer cancel during analysis stops before transcode and persistence truncation is surfaced', async () => {
@@ -162,34 +203,7 @@ test('renderer cancel during analysis stops before transcode and persistence tru
     onUpdateCheckResult: () => {},
   };
 
-  const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-  const harnessed = `${source}\n;globalThis.__testApi = { runBatch, persistQueue, getQueue: () => queue, isRunning: () => running };`;
-  const context = vm.createContext({
-    document,
-    ssak,
-    console,
-    setTimeout,
-    clearTimeout,
-    setImmediate,
-    Number,
-    Math,
-    Date,
-    JSON,
-    Promise,
-    Array,
-    Set,
-    Map,
-    String,
-    Boolean,
-    RegExp,
-    Error,
-    globalThis: {},
-  });
-
-  vm.runInContext(harnessed, context, { filename: 'app.js' });
-  await tick(5);
-  const api = context.__testApi || vm.runInContext('globalThis.__testApi', context);
-  assert.ok(api, 'test API was not exposed');
+  const api = await boot(document, ssak);
   assert.equal(api.getQueue().length, 1);
 
   const runPromise = api.runBatch();
@@ -226,11 +240,95 @@ test('renderer cancel during analysis stops before transcode and persistence tru
     maxBytes: 1024 * 1024,
   };
   api.persistQueue();
-  await tick(5);
+  await new Promise((resolve) => setTimeout(resolve, 20)); // 안내는 setTimeout 0 뒤에 뜬다
   const summaryText = document.querySelector('#summaryText').textContent;
   assert.match(summaryText, /오래된 완료 기록 2건/);
   assert.match(summaryText, /작업 저장 한도/);
   assert.equal(document.querySelector('#summaryBanner').hidden, false);
   assert.ok(savedPayloads.length > 0);
   assert.equal(Number.isFinite(savedPayloads.at(-1)[0].updatedAt), true);
+});
+
+function finishedSetup({ transcode, info = { size: 1000, duration: 10, bitrate: 800 } }) {
+  const document = createDocument();
+  const saved = [];
+  const ssak = {
+    presets: async () => ({
+      presets: [{ key: 'web-720p', label: '웹', place: '웹', value: '720p', description: '' }],
+      encoder: 'libopenh264', ready: true, appVersion: '1.0.3', settings: { presetKey: 'web-720p' }, updatePrefs: {},
+      persistedJobs: [{ path: 'G:\\media\\a.mp4', state: '대기' }, { path: 'G:\\media\\b.mp4', state: '대기' }],
+    }),
+    probe: async () => info,
+    assessFit: async () => ({}),
+    transcode,
+    cancel: async () => ({ ok: true }),
+    saveJobs: async (items) => { saved.push(JSON.parse(JSON.stringify(items))); return { ok: true, droppedTotal: 0 }; },
+    onProgress: () => {},
+  };
+  return { document, ssak, saved };
+}
+
+test('finished card keeps the real result size and shows the check-playback note', async () => {
+  const { document, ssak, saved } = finishedSetup({
+    transcode: async () => ({ ok: true, output: 'G:\\media\\a_압축.mp4', outSize: 250, inputSize: 1000, integrityWarning: '결과를 재생해 확인해 주세요.' }),
+  });
+  const api = await boot(document, ssak);
+  await api.runBatch();
+  const [item] = api.getQueue();
+  assert.equal(item.state, '완료');
+  assert.equal(item.refs.noteSlot.hidden, false);
+  assert.match(item.refs.noteSlot.textContent, /재생해 확인/);
+  assert.equal(item.refs.sizes.hidden, false);
+  assert.equal(item.refs.sizes.children.at(-1).textContent, '75% 줄었어요');
+  assert.equal(item.refs.errSlot.hidden, true);
+  assert.equal(saved.at(-1)[0].outSize, 250);
+  assert.match(document.querySelector('#summaryText').textContent, /2개는 카드의 안내를 읽고/);
+});
+
+test('truncated source shows the measured lengths and stays retryable', async () => {
+  const { document, ssak } = finishedSetup({
+    transcode: async () => ({ ok: false, code: 'INPUT_TRUNCATED', message: '원본 손상', expected: 10, actual: 4 }),
+  });
+  const api = await boot(document, ssak);
+  await api.runBatch();
+  const [item] = api.getQueue();
+  assert.equal(item.state, '실패');
+  assert.equal(item.refs.badge.textContent, '잘린 원본');
+  assert.equal(item.refs.retryBtn.hidden, false);
+  assert.equal(item.refs.sizes.hidden, true);
+  const cut = item.refs.errSlot.children.find((el) => el.className === 'cut');
+  assert.deepEqual(cut.children[1].children.map((el) => el.textContent), ['읽힌 부분 4.0초', '없는 부분 6.0초']);
+});
+
+test('clearing the list asks first and Escape keeps it', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  const api = await boot(document, ssak);
+  const modal = document.querySelector('#confirmModal');
+  modal.hidden = true;
+  document.querySelector('#clearBtn').click();
+  assert.equal(modal.hidden, false);
+  assert.equal(document.activeElement, document.querySelector('#modalStayBtn'));
+  document.dispatch('keydown', { key: 'Escape' });
+  await tick(2);
+  assert.equal(modal.hidden, true);
+  assert.equal(api.getQueue().length, 2);
+  document.querySelector('#clearBtn').click();
+  document.querySelector('#modalConfirmBtn').click();
+  await tick(2);
+  assert.equal(api.getQueue().length, 0);
+});
+
+test('screen bundles its own font, icons and licence and asks nothing from outside', () => {
+  const root = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /https?:|\/\/fonts|@import/);
+  for (const [, file] of html.matchAll(/(?:src="|url\()(assets\/[^")]+)/g)) assert.ok(fs.existsSync(path.join(root, file)), file);
+  assert.match(html, /PretendardVariable\.woff2/);
+  assert.match(fs.readFileSync(path.join(root, 'LICENSES', 'Pretendard-OFL.txt'), 'utf8'), /SIL OPEN FONT LICENSE/i);
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  // 설치 ID 와 설정 폴더 이름이 바뀌면 기존 사용자의 설치와 설정이 끊긴다.
+  assert.equal(pkg.build.appId, 'com.ssakkimchi.compressor');
+  assert.equal(pkg.name, 'ssakssak-video-compressor');
+  assert.equal(pkg.build.nsis.shortcutName, '싹싹김치 비디오 압축기');
+  for (const file of [pkg.build.win.icon, pkg.build.nsis.installerSidebar, pkg.build.nsis.installerHeader]) assert.ok(fs.existsSync(path.join(root, file)), file);
 });

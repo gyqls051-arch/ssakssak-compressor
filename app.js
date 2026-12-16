@@ -318,6 +318,11 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
 
 // 대화상자가 열려 있는 동안 뒤쪽 화면은 누르거나 Tab 으로 갈 수 없다.
 const BACKDROP_CLICK_GRACE_MS = 500;
+let suppressSecondClickUntil = 0;
+
+function armSecondClickGuard() {
+  suppressSecondClickUntil = Date.now() + BACKDROP_CLICK_GRACE_MS;
+}
 
 function openLayer(el, focusTarget, onEscape) {
   for (const layer of openLayers) layer.el.inert = true;
@@ -331,6 +336,7 @@ function closeLayer(el) {
   const index = openLayers.findIndex((layer) => layer.el === el);
   if (index < 0) return;
   const [{ returnTo }] = openLayers.splice(index, 1);
+  armSecondClickGuard();
   el.hidden = true;
   const top = openLayers[openLayers.length - 1];
   if (top) top.el.inert = false;
@@ -343,6 +349,15 @@ function backdropClickSettled(el, event) {
   if (event?.detail > 1) return false;
   const layer = openLayers.find((item) => item.el === el);
   return !layer || Date.now() - layer.openedAt >= BACKDROP_CLICK_GRACE_MS;
+}
+
+for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) {
+  document.addEventListener(type, (event) => {
+    if (event.detail > 1 && Date.now() < suppressSecondClickUntil) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
 }
 
 function canFocus(target) {
@@ -505,7 +520,7 @@ function showSummary(text, tone = 'ok') {
   summaryBanner.hidden = false;
 }
 
-closeSummaryBtn.addEventListener('click', () => { summaryBanner.hidden = true; });
+closeSummaryBtn.addEventListener('click', () => { armSecondClickGuard(); summaryBanner.hidden = true; });
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -576,17 +591,18 @@ function makeCardElement(q) {
   const actions = make('div', 'card-actions');
   const badge = make('span', 'badge num');
   const revealBtn = makeButton('btn', 'folder', '폴더에서 보기');
-  revealBtn.addEventListener('click', () => { void handleRevealOutput(q); });
+  revealBtn.addEventListener('click', (event) => { if (event.detail > 1) return; void handleRevealOutput(q); });
   const retryBtn = makeButton('btn', 'retry', '다시 시도');
-  retryBtn.addEventListener('click', () => { void retrySingleItem(q); });
+  retryBtn.addEventListener('click', (event) => { if (event.detail > 1) return; armSecondClickGuard(); void retrySingleItem(q); });
   const againBtn = makeButton('btn btn-bare', '', '다시 압축');
   againBtn.title = '지금 고른 용도로 이 영상을 다시 압축';
-  againBtn.addEventListener('click', () => { void retryTerminalItem(q); });
+  againBtn.addEventListener('click', (event) => { if (event.detail > 1) return; armSecondClickGuard(); void retryTerminalItem(q); });
   const removeBtn = makeButton('icon-btn', 'x', '');
   removeBtn.setAttribute('aria-label', `${fileName} 목록에서 지우기`);
   removeBtn.title = '목록에서 지우기 (파일은 그대로 남아요)';
   removeBtn.addEventListener('click', (event) => {
     if (running || event.detail > 1) return;
+    armSecondClickGuard();
     const next = el.nextElementSibling || el.previousElementSibling;
     queue = queue.filter((item) => item !== q);
     dropAnalysis([q]);
@@ -737,7 +753,7 @@ function renderItem(q) {
     if (q.outputAccessMsg) {
       const openInputBtn = makeButton('btn', 'folder', '원본 폴더 열기');
       openInputBtn.hidden = false;
-      openInputBtn.addEventListener('click', () => { void handleRevealInput(q); });
+      openInputBtn.addEventListener('click', (event) => { if (event.detail > 1) return; void handleRevealInput(q); });
       noteSlot.append('\n', openInputBtn);
     }
     noteSlot.hidden = false;
@@ -1281,10 +1297,16 @@ async function init() {
 
 // ---------- Events ----------
 
+let pickFilesInFlight = false;
 async function pickFiles() {
-  if (running) return;
-  const paths = await ssak.selectFiles();
-  addFiles(paths);
+  if (running || pickFilesInFlight) return;
+  pickFilesInFlight = true;
+  try {
+    const paths = await ssak.selectFiles();
+    addFiles(paths);
+  } finally {
+    pickFilesInFlight = false;
+  }
 }
 
 drop.addEventListener('click', () => { void pickFiles(); });

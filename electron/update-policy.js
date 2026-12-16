@@ -91,7 +91,16 @@ function decideUpdate(currentVersion, data, { repo = 'ssakssak-compressor' } = {
   const latestRaw = typeof data.latest_version === 'string' ? data.latest_version.trim() : '';
   const latestParts = parseSemver(latestRaw);
   const validVersion = latestParts !== null;
-  const latest = validVersion ? latestParts.join('.') : '';
+  if (!validVersion) {
+    return {
+      ...base,
+      status: 'offline',
+      kind: 'error',
+      reason: 'invalid_version_metadata',
+      message: '업데이트 정보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+    };
+  }
+  const latest = latestParts.join('.');
   const minSupported = typeof data.min_supported_version === 'string' ? data.min_supported_version.trim() : '0.0.0';
   const currentParts = parseVersionLoose(currentVersion) || [0];
   const minParts = parseVersionLoose(minSupported) || [0];

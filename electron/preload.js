@@ -7,6 +7,7 @@ if (process.contextIsolated) {
     pathForFile: (f) => webUtils.getPathForFile(f),
     presets: () => ipcRenderer.invoke('presets'),
     selectFiles: () => ipcRenderer.invoke('select-files'),
+    registerInputs: (paths) => ipcRenderer.invoke('register-inputs', paths),
     selectOutputDir: () => ipcRenderer.invoke('select-output-dir'),
     probe: (p) => ipcRenderer.invoke('probe', p),
     assessFit: (args) => ipcRenderer.invoke('assess-fit', args),

@@ -9,9 +9,11 @@ const path = require('node:path');
 const {
   sanitizeSettings,
   sanitizeJobsForSave,
+  prepareJobsForSave,
   normalizeJobsFile,
   writeJsonFileAtomic,
   readJsonFile,
+  MAX_STORE_BYTES,
 } = require(path.join(__dirname, '..', 'electron', 'store.js'));
 
 test('settings sanitization keeps valid preset and window bounds while dropping malformed values', () => {
@@ -45,6 +47,8 @@ test('job persistence sanitizes renderer data and maps active states to interrup
     warningMsg: 'warn',
     errorInfo: { title: 't', cause: 'c', next: 'n', raw: 'r', extra: 'drop' },
     presetKey: 'kakao-300mb',
+    inputOrigin: 'user',
+    outputOrigin: 'app',
     updatedAt: 123,
     dom: 'must-not-survive',
   }];
@@ -53,6 +57,8 @@ test('job persistence sanitizes renderer data and maps active states to interrup
   assert.equal(saved[0].dom, undefined);
   assert.equal(saved[0].info.extra, undefined);
   assert.equal(saved[0].errorInfo.extra, undefined);
+  assert.equal(saved[0].inputOrigin, undefined);
+  assert.equal(saved[0].outputOrigin, undefined);
 
   const normalized = normalizeJobsFile({ version: 1, items: saved });
   assert.equal(normalized.items[0].state, '중단됨');
@@ -71,6 +77,100 @@ test('atomic JSON writes replace existing files and leave no temporary files beh
     writeJsonFileAtomic(file, { version: 1, items: [{ path: 'a.mp4' }] });
     assert.deepEqual(readJsonFile(file), { version: 1, items: [{ path: 'a.mp4' }] });
     assert.equal(fs.readdirSync(dir).filter((name) => name.includes('.tmp')).length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeStoreItems(count, rawLen = 0, pathLen = 0) {
+  const pad = pathLen ? `${'very-long-folder-'.repeat(Math.ceil(pathLen / 18)).slice(0, pathLen)}\\` : '';
+  return Array.from({ length: count }, (_, i) => ({
+    path: `G:\\media\\${pad}video-${String(i).padStart(3, '0')}.mp4`,
+    state: '완료',
+    info: { duration: 10, bitrate: 1000, size: 2000, videoBitrate: 900, audioBitrate: 100 },
+    pct: 100,
+    output: `G:\\media\\${pad}video-${String(i).padStart(3, '0')}_압축.mp4`,
+    outMsg: '1.0 MB 저장됨',
+    warningMsg: '',
+    errorInfo: rawLen ? { title: 't', cause: 'c', next: 'n', raw: 'x'.repeat(rawLen) } : null,
+    presetKey: 'kakao-300mb',
+    updatedAt: i + 1,
+  }));
+}
+
+test('queue persistence keeps the 101st simple item instead of applying the old 100-item slice', () => {
+  const saved = sanitizeJobsForSave(makeStoreItems(101));
+  assert.equal(saved.length, 101);
+  assert.match(saved[100].path, /video-100\.mp4$/);
+});
+
+test('oversized queue persistence stays readable and evicts oldest completed items before active work', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-store-large-'));
+  try {
+    const waiting = [0, 1].map((i) => ({
+      path: `G:\\media\\waiting-${i}.mp4`,
+      state: '대기',
+      pct: 0,
+      output: null,
+      outMsg: '',
+      warningMsg: '',
+      errorInfo: null,
+      presetKey: 'kakao-300mb',
+      updatedAt: i + 1,
+    }));
+    const rawItems = [...makeStoreItems(100, 9000, 3800), ...waiting];
+    const plan = prepareJobsForSave(rawItems);
+    assert.equal(plan.bytes <= MAX_STORE_BYTES, true);
+    assert.ok(plan.droppedCompleted > 0);
+    assert.equal(plan.droppedOther, 0);
+    assert.ok(plan.items.length < rawItems.length);
+    assert.equal(plan.items.some((item) => item.path.endsWith('waiting-0.mp4')), true);
+    assert.equal(plan.items.some((item) => item.path.endsWith('waiting-1.mp4')), true);
+
+    const completedIndexes = plan.items
+      .map((item) => /video-(\d+)\.mp4$/.exec(item.path)?.[1])
+      .filter((v) => v !== undefined)
+      .map((v) => parseInt(v, 10));
+    assert.equal(Math.max(...completedIndexes), 99);
+    assert.ok(Math.min(...completedIndexes) > 0);
+
+    const file = path.join(dir, 'jobs.json');
+    writeJsonFileAtomic(file, { version: 1, items: plan.items });
+    assert.ok(fs.statSync(file).size <= MAX_STORE_BYTES);
+    const readBack = readJsonFile(file, { fallback: null });
+    assert.equal(readBack.items.length, plan.items.length);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('atomic JSON writer refuses payloads above the reader byte cap', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-store-cap-'));
+  try {
+    const file = path.join(dir, 'jobs.json');
+    assert.throws(
+      () => writeJsonFileAtomic(file, { version: 1, pad: 'x'.repeat(MAX_STORE_BYTES) }),
+      /허용 한도/,
+    );
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('atomic JSON writer rejects a junctioned parent directory', { skip: process.platform !== 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-store-junction-'));
+  try {
+    const realDir = path.join(dir, 'real-profile');
+    const junction = path.join(dir, 'profile-link');
+    fs.mkdirSync(realDir);
+    fs.symlinkSync(realDir, junction, 'junction');
+    assert.equal(fs.lstatSync(junction).isSymbolicLink(), true);
+    assert.throws(
+      () => writeJsonFileAtomic(path.join(junction, 'compressor-jobs.json'), { version: 1, items: [] }),
+      /심볼릭 링크 경로/,
+    );
+    assert.equal(fs.existsSync(path.join(realDir, 'compressor-jobs.json')), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

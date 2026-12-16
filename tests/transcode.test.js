@@ -19,6 +19,7 @@ const {
   mfQualityFromCrf,
   scaleFilter,
   reserveOutputPath,
+  assessOutputIntegrity,
   MAX_SAFE_VIDEO_KBPS,
   PRESET_MAP,
 } = require('../electron/transcode');
@@ -27,6 +28,26 @@ const ROOT = path.resolve(__dirname, '..');
 const REAL_FFMPEG = path.join(ROOT, 'resources', 'bin', 'ffmpeg.exe');
 const REAL_FFPROBE = path.join(ROOT, 'resources', 'bin', 'ffprobe.exe');
 const HAS_REAL_FFMPEG = process.platform === 'win32' && fs.existsSync(REAL_FFMPEG) && fs.existsSync(REAL_FFPROBE);
+
+function probeFormatDuration(filePath) {
+  const r = spawnSync(REAL_FFPROBE, [
+    '-v', 'error',
+    '-print_format', 'json',
+    '-show_format',
+    filePath,
+  ], { windowsHide: true, encoding: 'utf8' });
+  if (r.status !== 0) return 0;
+  try {
+    return parseFloat(JSON.parse(r.stdout)?.format?.duration) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function runRealFfmpeg(args, label) {
+  const r = spawnSync(REAL_FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { windowsHide: true, encoding: 'utf8' });
+  assert.equal(r.status, 0, `failed to synthesize ${label}: ${r.stderr}`);
+}
 
 function createFakeSpawn(handlers) {
   let callIndex = 0;
@@ -128,21 +149,110 @@ test('computeRetryParams lowers bitrate on overshoot and skips when already with
   assert.equal(retry.maxWidth, 854);
 });
 
-test('reserveOutputPath atomically allocates unique filenames without overwriting existing files', () => {
+test('reserveOutputPath chooses unique filenames without creating placeholder files', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-reserve-'));
   try {
     const p1 = reserveOutputPath({ dir, baseName: 'clip', ext: '.mp4' });
-    const p2 = reserveOutputPath({ dir, baseName: 'clip', ext: '.mp4' });
-    const p3 = reserveOutputPath({ dir, baseName: 'clip', ext: '.mp4' });
     assert.equal(path.basename(p1), 'clip_압축.mp4');
+    assert.equal(fs.existsSync(p1), false);
+    fs.writeFileSync(p1, 'already used by someone else');
+    const p2 = reserveOutputPath({ dir, baseName: 'clip', ext: '.mp4' });
     assert.equal(path.basename(p2), 'clip_압축_2.mp4');
-    assert.equal(path.basename(p3), 'clip_압축_3.mp4');
-    assert.ok(fs.existsSync(p1));
-    assert.ok(fs.existsSync(p2));
-    assert.ok(fs.existsSync(p3));
+    assert.equal(fs.existsSync(p2), false);
+    assert.equal(fs.readFileSync(p1, 'utf8'), 'already used by someone else');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('TranscodeJob chooses a new output name instead of overwriting a foreign file at the default path', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-no-overwrite-'));
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const output = reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' });
+    const foreignContents = 'USER FILE THAT MUST SURVIVE';
+
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        const tmpOut = args[args.length - 1];
+        fs.writeFileSync(output, foreignContents);
+        fs.writeFileSync(tmpOut, 'compressed-result');
+        proc.stderr.emit('data', Buffer.from('time=00:00:01.00 bitrate=100kbits/s\n'));
+        proc.emit('close', 0);
+      },
+    ]);
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+
+    const result = await job.run();
+    assert.equal(result.ok, true);
+    assert.equal(path.basename(result.output), 'movie_압축_2.mp4');
+    assert.equal(fs.readFileSync(output, 'utf8'), foreignContents);
+    assert.equal(fs.readFileSync(result.output, 'utf8'), 'compressed-result');
+    assert.equal(fs.readdirSync(dir).some((f) => f.startsWith('.ssak_tmp_')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('TranscodeJob cancellation does not delete a foreign file at the default output path', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-cancel-foreign-'));
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const output = reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' });
+    const foreignContents = 'USER FILE THAT MUST SURVIVE';
+    let job = null;
+
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        const tmpOut = args[args.length - 1];
+        fs.writeFileSync(output, foreignContents);
+        fs.writeFileSync(tmpOut, 'partial');
+        setImmediate(() => job.cancel());
+      },
+    ]);
+
+    job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+
+    await assert.rejects(() => job.run(), (err) => err && err.code === 'ABORTED' && err.cancelled === true);
+    assert.equal(fs.existsSync(output), true);
+    assert.equal(fs.readFileSync(output, 'utf8'), foreignContents);
+    assert.equal(fs.readdirSync(dir).some((f) => f.startsWith('.ssak_tmp_')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'movie_압축_2.mp4')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assessOutputIntegrity flags truncated inputs but accepts normal, unknown, or slightly variable durations', () => {
+  const truncated = assessOutputIntegrity({ declaredDuration: 10, readDuration: 4.4, outputDuration: 4.3 });
+  assert.equal(truncated.ok, false);
+  assert.equal(truncated.declaredDuration, 10);
+
+  assert.equal(assessOutputIntegrity({ declaredDuration: 10, readDuration: 4.4, outputDuration: 10 }).ok, false);
+  assert.equal(assessOutputIntegrity({ declaredDuration: 10, readDuration: 9.8, outputDuration: 4.3 }).ok, false);
+  assert.equal(assessOutputIntegrity({ declaredDuration: 10, readDuration: 9.7, outputDuration: 9.6 }).ok, true);
+  assert.equal(assessOutputIntegrity({ declaredDuration: 0.5, readDuration: 0.48, outputDuration: 0.48 }).ok, true);
+  assert.equal(assessOutputIntegrity({ declaredDuration: 0, readDuration: 0, outputDuration: 2 }).ok, true);
+  assert.equal(assessOutputIntegrity({ declaredDuration: 10, readDuration: 0, outputDuration: 9.8 }).ok, true);
 });
 
 test('TranscodeJob retries once on target overshoot and succeeds when retry fits', async () => {
@@ -159,14 +269,14 @@ test('TranscodeJob retries once on target overshoot and succeeds when retry fits
       (proc, args) => {
         const outFile = args[args.length - 1];
         fs.writeFileSync(outFile, Buffer.alloc(Math.floor(targetBytes * 1.15)));
-        proc.stderr.emit('data', Buffer.from('time=00:00:30.00 bitrate=1200kbits/s\n'));
+        proc.stderr.emit('data', Buffer.from('time=00:01:00.00 bitrate=1200kbits/s\n'));
         proc.emit('close', 0);
       },
       // Pass 2 (auto retry): produces 8.5 MB (<= 10 MB)
       (proc, args) => {
         const outFile = args[args.length - 1];
         fs.writeFileSync(outFile, Buffer.alloc(Math.floor(targetBytes * 0.85)));
-        proc.stderr.emit('data', Buffer.from('time=00:00:30.00 bitrate=800kbits/s\n'));
+        proc.stderr.emit('data', Buffer.from('time=00:01:00.00 bitrate=800kbits/s\n'));
         proc.emit('close', 0);
       },
     ]);
@@ -175,7 +285,6 @@ test('TranscodeJob retries once on target overshoot and succeeds when retry fits
       ffmpegBin: 'fake-ffmpeg',
       input,
       output,
-      reservedOutput: true,
       presetKey: 'discord-10mb',
       duration: 60,
       inputSize: 20 * 1024 * 1024,
@@ -223,7 +332,6 @@ test('TranscodeJob reports honest exceededTarget warning when retry still exceed
       ffmpegBin: 'fake-ffmpeg',
       input,
       output,
-      reservedOutput: true,
       presetKey: 'discord-10mb',
       duration: 60,
       inputSize: 30 * 1024 * 1024,
@@ -264,7 +372,6 @@ test('M1: TranscodeJob flags largerThanInput with honest warning when output gro
       ffmpegBin: 'fake-ffmpeg',
       input,
       output,
-      reservedOutput: true,
       presetKey: 'kakao-300mb',
       duration: 5,
       encoders: ['libopenh264'],
@@ -300,7 +407,6 @@ test('M5: TranscodeJob.cancel rejects with structured ABORTED code and cleans up
       ffmpegBin: 'fake-ffmpeg',
       input,
       output,
-      reservedOutput: true,
       presetKey: 'web-720p',
       duration: 30,
       encoders: ['libopenh264'],
@@ -317,7 +423,7 @@ test('M5: TranscodeJob.cancel rejects with structured ABORTED code and cleans up
   }
 });
 
-test('TranscodeJob enforces timeout and cleans up temp and reserved output files', async () => {
+test('TranscodeJob enforces timeout and cleans up temporary output files', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-timeout-'));
   try {
     const input = path.join(dir, 'hang.mp4');
@@ -335,7 +441,6 @@ test('TranscodeJob enforces timeout and cleans up temp and reserved output files
       ffmpegBin: 'fake-ffmpeg',
       input,
       output,
-      reservedOutput: true,
       presetKey: 'web-720p',
       duration: 30,
       encoders: ['libopenh264'],
@@ -375,7 +480,6 @@ test('M6: stall watchdog fires when stderr emits noise without advancing time= o
       ffmpegBin: 'fake-ffmpeg',
       input,
       output,
-      reservedOutput: true,
       presetKey: 'web-720p',
       duration: 0,
       encoders: ['libopenh264'],
@@ -424,7 +528,6 @@ test('M6: advancing time= resets stall watchdog and unknown/long duration is not
       ffmpegBin: 'fake-ffmpeg',
       input,
       output,
-      reservedOutput: true,
       presetKey: 'web-720p',
       duration: 0,
       encoders: ['libopenh264'],
@@ -434,6 +537,56 @@ test('M6: advancing time= resets stall watchdog and unknown/long duration is not
 
     const res = await job.run();
     assert.equal(res.ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('TranscodeJob cancellation during post-encode output validation still stops before commit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-cancel-validation-'));
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const output = reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' });
+    let probeStarted = false;
+
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], 'encoded');
+        proc.stderr.emit('data', Buffer.from('time=00:00:01.00 bitrate=100kbits/s\n'));
+        proc.emit('close', 0);
+      },
+    ]);
+    const probeOutput = (_filePath, { signal } = {}) => new Promise((_resolve, reject) => {
+      probeStarted = true;
+      signal?.addEventListener('abort', () => {
+        const err = new Error('aborted');
+        err.code = 'ABORTED';
+        err.cancelled = true;
+        reject(err);
+      }, { once: true });
+    });
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      probeOutput,
+      input,
+      output,
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+
+    const runPromise = job.run();
+    for (let i = 0; i < 20 && !probeStarted; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(probeStarted, true);
+    job.cancel();
+    await assert.rejects(runPromise, (err) => err && err.code === 'ABORTED' && err.cancelled === true);
+    assert.equal(fs.existsSync(output), false);
+    assert.equal(fs.readdirSync(dir).some((f) => f.startsWith('.ssak_tmp_')), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -481,8 +634,7 @@ test('M1 real FFmpeg E2E: ultra-short (0.5s, 1s, 1.8s, 2s) and under-target vide
         ffmpegBin: REAL_FFMPEG,
         input,
         output: out,
-        reservedOutput: true,
-        presetKey: 'kakao-300mb',
+          presetKey: 'kakao-300mb',
         duration: dur,
         encoders: ['libopenh264'],
       });
@@ -510,8 +662,7 @@ test('M1 real FFmpeg E2E: ultra-short (0.5s, 1s, 1.8s, 2s) and under-target vide
         ffmpegBin: REAL_FFMPEG,
         input: clip5s,
         output: out,
-        reservedOutput: true,
-        presetKey,
+          presetKey,
         duration: 5,
         encoders: ['libopenh264'],
       });
@@ -519,6 +670,113 @@ test('M1 real FFmpeg E2E: ultra-short (0.5s, 1s, 1.8s, 2s) and under-target vide
       assert.equal(res.ok, true);
       assert.ok(res.outSize <= inSize, `${presetKey} inflated file: ${res.outSize} > ${inSize}`);
       assert.equal(res.largerThanInput, false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('real FFmpeg E2E: input truncated mid-stream fails as INPUT_TRUNCATED and leaves no output', { skip: !HAS_REAL_FFMPEG }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-real-truncated-'));
+  try {
+    const full = path.join(dir, 'full.mp4');
+    runRealFfmpeg([
+      '-f', 'lavfi', '-i', 'testsrc2=duration=10:size=640x360:rate=30',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=10',
+      '-c:v', 'libopenh264', '-b:v', '1200k',
+      '-c:a', 'aac', '-b:a', '96k',
+      '-movflags', '+faststart',
+      '-shortest', full,
+    ], '10s clip');
+
+    const truncated = path.join(dir, 'truncated.mp4');
+    const data = fs.readFileSync(full);
+    fs.writeFileSync(truncated, data.subarray(0, Math.floor(data.length * 0.45)));
+    const declaredDuration = probeFormatDuration(truncated);
+    assert.ok(declaredDuration > 8, `truncated fixture should keep the original container duration, got ${declaredDuration}`);
+
+    const output = reserveOutputPath({ dir, baseName: 'truncated', ext: '.mp4' });
+    const job = new TranscodeJob({
+      ffmpegBin: REAL_FFMPEG,
+      ffprobeBin: REAL_FFPROBE,
+      input: truncated,
+      output,
+      presetKey: 'web-720p',
+      duration: declaredDuration,
+      encoders: ['libopenh264'],
+    });
+
+    await assert.rejects(() => job.run(), (err) => {
+      assert.equal(err.code, 'INPUT_TRUNCATED');
+      assert.match(err.message, /손상된 것으로 보입니다/);
+      return true;
+    });
+    assert.equal(fs.existsSync(output), false);
+    assert.equal(fs.readdirSync(dir).some((f) => f.startsWith('.ssak_tmp_')), false);
+    assert.equal(fs.readdirSync(dir).some((f) => f.startsWith('truncated_압축')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('real FFmpeg E2E: integrity validation accepts VFR, no-audio, very short, and audio-extraction outputs', { skip: !HAS_REAL_FFMPEG }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-real-valid-'));
+  try {
+    const cases = [];
+
+    const vfr = path.join(dir, 'vfr.mp4');
+    runRealFfmpeg([
+      '-f', 'lavfi', '-i', 'testsrc2=duration=3:size=320x240:rate=30',
+      '-vf', "select='not(eq(mod(n\\,3)\\,0))'",
+      '-fps_mode', 'vfr',
+      '-c:v', 'libopenh264', '-b:v', '500k',
+      vfr,
+    ], 'VFR clip');
+    cases.push({ input: vfr, presetKey: 'web-720p', ext: '.mp4', duration: probeFormatDuration(vfr), label: 'VFR' });
+
+    const noAudio = path.join(dir, 'noaudio.mp4');
+    runRealFfmpeg([
+      '-f', 'lavfi', '-i', 'testsrc2=duration=2:size=320x240:rate=30',
+      '-c:v', 'libopenh264', '-b:v', '500k',
+      noAudio,
+    ], 'no-audio clip');
+    cases.push({ input: noAudio, presetKey: 'web-720p', ext: '.mp4', duration: probeFormatDuration(noAudio), label: 'no-audio' });
+
+    const tiny = path.join(dir, 'tiny.mp4');
+    runRealFfmpeg([
+      '-f', 'lavfi', '-i', 'testsrc2=duration=0.6:size=320x240:rate=30',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.6',
+      '-c:v', 'libopenh264', '-b:v', '500k',
+      '-c:a', 'aac', '-b:a', '64k',
+      '-shortest', tiny,
+    ], '0.6s clip');
+    cases.push({ input: tiny, presetKey: 'web-720p', ext: '.mp4', duration: probeFormatDuration(tiny), label: 'very short' });
+
+    const audioSource = path.join(dir, 'audio-source.mp4');
+    runRealFfmpeg([
+      '-f', 'lavfi', '-i', 'testsrc2=duration=1.5:size=320x240:rate=30',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.5',
+      '-c:v', 'libopenh264', '-b:v', '500k',
+      '-c:a', 'aac', '-b:a', '64k',
+      '-shortest', audioSource,
+    ], 'audio extraction source');
+    cases.push({ input: audioSource, presetKey: 'audio-mp3', ext: '.mp3', duration: probeFormatDuration(audioSource), label: 'audio extraction' });
+
+    for (const item of cases) {
+      const baseName = path.basename(item.input).replace(/\.[^.]+$/, '');
+      const output = reserveOutputPath({ dir, baseName, ext: item.ext });
+      const job = new TranscodeJob({
+        ffmpegBin: REAL_FFMPEG,
+        ffprobeBin: REAL_FFPROBE,
+        input: item.input,
+        output,
+        presetKey: item.presetKey,
+        duration: item.duration,
+        encoders: ['libopenh264'],
+      });
+      const res = await job.run();
+      assert.equal(res.ok, true, `${item.label} case was misclassified as truncated or failed`);
+      assert.ok(fs.existsSync(res.output), `${item.label} output missing`);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

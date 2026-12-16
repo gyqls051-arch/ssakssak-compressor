@@ -122,6 +122,16 @@ test('checkLatestRelease handles offline, invalid metadata, redirects, and overs
   const invalid = decideUpdate('1.0.3', null);
   assert.equal(invalid.reason, 'invalid_metadata');
 
+  for (const malformed of [123, null, {}, [], '', 'not-a-version', '1.0.3-beta']) {
+    const result = decideUpdate('1.0.3', { latest_version: malformed });
+    assert.equal(result.status, 'offline', `malformed latest_version ${String(malformed)} must not become up-to-date`);
+    assert.equal(result.kind, 'error');
+    assert.equal(result.reason, 'invalid_version_metadata');
+  }
+
+  const killWithMalformedVersion = decideUpdate('1.0.3', { latest_version: 123, killswitch: true });
+  assert.equal(killWithMalformedVersion.kind, 'killswitch');
+
   const oversized = await checkLatestRelease({
     currentVersion: '1.0.3',
     fetchImpl: async () => ({

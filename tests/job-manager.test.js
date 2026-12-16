@@ -98,7 +98,7 @@ test('M4: concurrent transcode calls during ffprobe reject the second call immed
   }
 });
 
-test('M3: cancelAndWait waits for ffmpeg close and cleans up temp file + 0-byte reserved output', async () => {
+test('M3: cancelAndWait waits for ffmpeg close and cleans up temp files without touching the final name', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-m3-close-'));
   try {
     const input = path.join(dir, 'movie.mp4');
@@ -141,9 +141,9 @@ test('M3: cancelAndWait waits for ffmpeg close and cleans up temp file + 0-byte 
     const runPromise = manager.transcode({ input, presetKey: 'web-720p' });
     await startedPromise;
 
-    // Verify both reserved 0-byte _압축.mp4 and .ssak_tmp_* exist while running
+    // Verify only hidden temp output exists while running; the final name is never pre-created.
     const duringFiles = fs.readdirSync(dir);
-    assert.ok(duringFiles.some((f) => f === 'movie_압축.mp4'));
+    assert.equal(duringFiles.some((f) => f === 'movie_압축.mp4'), false);
     assert.ok(duringFiles.some((f) => f.startsWith('.ssak_tmp_')));
 
     // Simulate window close -> cancelAndWait

@@ -46,6 +46,10 @@ let lastFocusedBeforeModal = null;
 let fitReqSeq = 0;
 let updatePrefsState = { auto_check_enabled: true, snooze_until: null, skipped_version: null };
 let currentUpdateLatestVersion = '';
+let cancelRequested = false;
+const cancelledAnalysisPaths = new Set();
+let lastPersistNotice = { key: '', at: 0 };
+let pendingPersistNotice = '';
 
 const TERMINAL_STATES = new Set(['완료', '용량 초과', '원본보다 큼']);
 
@@ -61,15 +65,60 @@ function serializeQueue() {
     warningMsg: q.warningMsg || '',
     errorInfo: q.errorInfo || null,
     presetKey: q.presetKey || presetSel.value || null,
-    updatedAt: now,
+    updatedAt: Number.isFinite(q.updatedAt) ? q.updatedAt : now,
   }));
+}
+
+function showPersistenceNotice(message) {
+  const current = summaryBanner.hidden ? '' : String(summaryText.textContent || '').trim();
+  if (current && current !== message && !current.includes(message)) {
+    showSummary(`${current}\n${message}`, 'warn');
+  } else {
+    showSummary(message, 'warn');
+  }
+}
+
+function notifyPersistenceIssue(message) {
+  const now = Date.now();
+  if (lastPersistNotice.key === message && now - lastPersistNotice.at < 30000) return;
+  lastPersistNotice = { key: message, at: now };
+  if (running) {
+    pendingPersistNotice = message;
+    return;
+  }
+  setTimeout(() => {
+    if (running) {
+      pendingPersistNotice = message;
+    } else {
+      showPersistenceNotice(message);
+    }
+  }, 0);
+}
+
+function persistenceDropMessage(result) {
+  const parts = [];
+  if (result.droppedCompleted) parts.push(`오래된 완료 기록 ${result.droppedCompleted}건`);
+  if (result.droppedOther) parts.push(`그 외 이전 기록 ${result.droppedOther}건`);
+  const limit = Number.isFinite(result.maxBytes) ? fmtMB(result.maxBytes) : '1.0\u00a0MB';
+  return `작업 저장 한도(${limit}) 때문에 ${parts.join('와 ')}를 저장 목록에서 제외했어요. 현재 화면의 작업 상태는 그대로입니다.`;
 }
 
 function persistQueue() {
   if (typeof ssak.saveJobs !== 'function') return;
   try {
-    void ssak.saveJobs(serializeQueue()).catch(() => {});
-  } catch { /* ignore */ }
+    void ssak.saveJobs(serializeQueue()).then((result) => {
+      if (!result) return;
+      if (result.ok === false) {
+        notifyPersistenceIssue('작업 목록을 저장하지 못했어요. 앱 데이터 폴더가 바로가기/정션으로 연결되어 있지 않은지, 쓰기 권한이 있는지 확인해 주세요.');
+      } else if (result.droppedTotal > 0) {
+        notifyPersistenceIssue(persistenceDropMessage(result));
+      }
+    }).catch(() => {
+      notifyPersistenceIssue('작업 목록을 저장하지 못했어요. 잠시 후 다시 시도하거나 앱 데이터 폴더 상태를 확인해 주세요.');
+    });
+  } catch {
+    notifyPersistenceIssue('작업 목록을 저장하지 못했어요. 잠시 후 다시 시도하거나 앱 데이터 폴더 상태를 확인해 주세요.');
+  }
 }
 
 function refreshAllCards() {
@@ -193,6 +242,14 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       title: '출력 폴더에 저장할 권한이 없어요',
       cause: '읽기 전용 폴더이거나 보호된 시스템 경로입니다.',
       next: '문서·바탕화면 등 쓰기 가능한 폴더로 원본을 옮긴 뒤 다시 시도해 주세요.',
+      raw,
+    };
+  }
+  if (errorCode === 'INPUT_TRUNCATED') {
+    return {
+      title: '원본 영상이 중간에 잘려 있어요',
+      cause: '파일에 적힌 길이보다 실제 영상 데이터가 짧습니다. 다운로드나 녹화가 중간에 끊겼을 수 있습니다.',
+      next: '원본을 다시 받거나 정상 재생되는 파일로 저장한 뒤 다시 압축해 주세요.',
       raw,
     };
   }
@@ -576,6 +633,7 @@ async function retryTerminalItem(q) {
   q.errorInfo = null;
   q.output = null;
   q.outputAccessMsg = '';
+  q.updatedAt = Date.now();
   if (q.info && !q.info.error) {
     q.preFit = await computeFitForItem(getSelectedPreset(), q.info);
   }
@@ -602,15 +660,23 @@ async function probeItem(q) {
     void updatePreWarnings();
     return true;
   } catch (err) {
-    q.info = { error: true };
-    q.state = '실패';
-    q.errorInfo = formatErrorDetails(err?.message || err, true, err?.code || '', q.path);
+    if (cancelRequested || cancelledAnalysisPaths.has(q.path)) {
+      q.state = '취소';
+      q.outMsg = '압축이 중단되었어요';
+      q.errorInfo = null;
+    } else {
+      q.info = { error: true };
+      q.state = '실패';
+      q.errorInfo = formatErrorDetails(err?.message || err, true, err?.code || '', q.path);
+    }
+    q.updatedAt = Date.now();
     renderItem(q);
     persistQueue();
     updateControls();
     return false;
   } finally {
     q.probing = false;
+    cancelledAnalysisPaths.delete(q.path);
   }
 }
 
@@ -630,7 +696,7 @@ function addFiles(paths) {
   const added = [];
   for (const p of paths) {
     if (!p || queue.some((q) => q.path === p)) continue;
-    const item = { path: p, state: '대기', info: null, pct: 0, output: null, outMsg: '', warningMsg: '', errorInfo: null, preFit: null, outputAccessMsg: '', restored: false, presetKey: presetSel.value || null };
+    const item = { path: p, state: '대기', info: null, pct: 0, output: null, outMsg: '', warningMsg: '', errorInfo: null, preFit: null, outputAccessMsg: '', restored: false, presetKey: presetSel.value || null, updatedAt: Date.now() };
     queue.push(item);
     added.push(item);
     renderItem(item);
@@ -645,12 +711,21 @@ function addFiles(paths) {
   }
 }
 
+function markBatchItemCancelled(q) {
+  q.state = '취소';
+  q.outMsg = '압축이 중단되었어요';
+  q.stageMsg = '';
+  q.errorInfo = null;
+  q.updatedAt = Date.now();
+}
+
 async function runBatch(targets) {
   if (running) return;
   const listToRun = targets || queue.filter((q) => !TERMINAL_STATES.has(q.state));
   if (!listToRun.length) return;
 
   running = true;
+  cancelRequested = false;
   summaryBanner.hidden = true;
   if (ssak.setBatchRunning) void ssak.setBatchRunning(true);
   updateControls();
@@ -665,8 +740,22 @@ async function runBatch(targets) {
 
   for (const q of listToRun) {
     curQ = q;
+    if (cancelRequested) {
+      markBatchItemCancelled(q);
+      cancelled = true;
+      renderItem(q);
+      persistQueue();
+      break;
+    }
     if (!q.info || q.info.error) {
       const probed = await probeItem(q);
+      if (cancelRequested) {
+        markBatchItemCancelled(q);
+        cancelled = true;
+        renderItem(q);
+        persistQueue();
+        break;
+      }
       if (!probed) {
         failedCount++;
         continue;
@@ -675,6 +764,7 @@ async function runBatch(targets) {
 
     q.state = '진행';
     q.presetKey = presetSel.value;
+    q.updatedAt = Date.now();
     q.pct = 0;
     q.stageMsg = '';
     q.outMsg = '';
@@ -744,33 +834,47 @@ async function runBatch(targets) {
         failedCount++;
       }
     }
+    q.updatedAt = Date.now();
     renderItem(q);
     persistQueue();
     if (cancelled) break;
   }
 
   curQ = null;
+  cancelRequested = false;
   running = false;
   if (ssak.setBatchRunning) void ssak.setBatchRunning(false);
   refreshAllCards();
   updateControls();
   persistQueue();
 
+  const persistNotice = pendingPersistNotice;
+  pendingPersistNotice = '';
+  const showBatchSummary = (text, tone) => {
+    if (persistNotice) {
+      showSummary(`${text}\n${persistNotice}`, tone === 'err' ? 'err' : 'warn');
+    } else {
+      showSummary(text, tone);
+    }
+  };
+
   if (cancelled) {
-    showSummary('압축 작업을 중단하고 임시 파일을 정리했어요.', 'warn');
+    showBatchSummary('압축 작업을 중단하고 임시 파일을 정리했어요.', 'warn');
   } else if (doneCount > 0 && failedCount === 0 && exceededCount === 0 && largerCount === 0) {
     const ratio = totalInBytes > 0 ? Math.max(0, Math.round((1 - totalOutBytes / totalInBytes) * 100)) : 0;
     const sizeSummary = totalInBytes > 0 ? ` — ${fmtMB(totalInBytes)} → ${fmtMB(totalOutBytes)} (${ratio}% 절감)` : '';
-    showSummary(`${doneCount}개 파일 압축을 완료했어요${sizeSummary}`, 'ok');
+    showBatchSummary(`${doneCount}개 파일 압축을 완료했어요${sizeSummary}`, 'ok');
   } else if (doneCount + exceededCount + largerCount > 0) {
     const parts = [];
     if (doneCount) parts.push(`완료 ${doneCount}개`);
     if (exceededCount) parts.push(`목표 용량 초과 ${exceededCount}개`);
     if (largerCount) parts.push(`원본보다 큼 ${largerCount}개`);
     if (failedCount) parts.push(`실패 ${failedCount}개`);
-    showSummary(`배치 압축 종료: ${parts.join(' · ')}`, exceededCount || largerCount || failedCount ? 'warn' : 'ok');
+    showBatchSummary(`배치 압축 종료: ${parts.join(' · ')}`, exceededCount || largerCount || failedCount ? 'warn' : 'ok');
   } else if (failedCount > 0) {
-    showSummary(`${failedCount}개 파일 압축에 실패했어요. 각 카드의 원인과 권장 조치를 확인해 주세요.`, 'err');
+    showBatchSummary(`${failedCount}개 파일 압축에 실패했어요. 각 카드의 원인과 권장 조치를 확인해 주세요.`, 'err');
+  } else if (persistNotice) {
+    showSummary(persistNotice, 'warn');
   }
 }
 
@@ -855,6 +959,7 @@ function restorePersistedJobs(items) {
       outputAccessMsg: '',
       restored: true,
       presetKey: raw.presetKey || null,
+      updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
       probing: false,
     };
     queue.push(item);
@@ -935,7 +1040,12 @@ drop.addEventListener('drop', (e) => {
   const fs = [...(e.dataTransfer?.files || [])]
     .map((f) => { try { return ssak.pathForFile(f); } catch { return null; } })
     .filter(Boolean);
-  addFiles(fs);
+  if (!fs.length) return;
+  if (typeof ssak.registerInputs === 'function') {
+    void ssak.registerInputs(fs).then((registered) => addFiles(registered)).catch(() => {});
+  } else {
+    addFiles(fs);
+  }
 });
 
 function saveSelectedPreset() {
@@ -963,7 +1073,11 @@ cancelBtn.addEventListener('click', async () => {
     confirmLabel: '압축 중단하기',
   });
   if (ok && running) {
-    ssak.cancel();
+    cancelRequested = true;
+    for (const q of queue) {
+      if (q.probing) cancelledAnalysisPaths.add(q.path);
+    }
+    void ssak.cancel();
   }
 });
 

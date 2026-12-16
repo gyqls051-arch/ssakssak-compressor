@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { runFfprobe } = require('./ffprobe');
 
 // ---------- helpers ----------
 
@@ -89,25 +90,136 @@ function terminateProcess(proc, platform = process.platform) {
   }
 }
 
+function outputCandidatePath({ dir, baseName, ext, index = 1 }) {
+  const suffix = index === 1 ? '_압축' : `_압축_${index}`;
+  return path.join(dir, `${baseName}${suffix}${ext}`);
+}
+
 function reserveOutputPath({ dir, baseName, ext, fsModule = fs, maxAttempts = 1000 }) {
   for (let i = 1; i <= maxAttempts; i++) {
-    const suffix = i === 1 ? '_압축' : `_압축_${i}`;
-    const candidate = path.join(dir, `${baseName}${suffix}${ext}`);
-    try {
-      const fd = fsModule.openSync(candidate, 'wx');
-      fsModule.closeSync(fd);
-      return candidate;
-    } catch (err) {
-      if (err && err.code === 'EEXIST') continue;
-      throw err;
-    }
+    const candidate = outputCandidatePath({ dir, baseName, ext, index: i });
+    if (!fsModule.existsSync(candidate)) return candidate;
   }
-  throw new Error('출력 파일명을 예약할 수 없습니다 (동일 이름 파일이 너무 많습니다)');
+  throw new Error('출력 파일명을 고를 수 없습니다 (동일 이름 파일이 너무 많습니다)');
 }
 
 function createTempOutputPath({ dir, ext }) {
   const token = crypto.randomBytes(6).toString('hex');
   return path.join(dir, `.ssak_tmp_${process.pid}_${token}${ext}`);
+}
+
+function splitPreferredOutputPath(preferredOutput) {
+  const dir = path.dirname(preferredOutput);
+  const ext = path.extname(preferredOutput);
+  const stem = path.basename(preferredOutput, ext);
+  const match = stem.match(/^(.*)_압축(?:_(\d+))?$/);
+  if (!match) {
+    return { dir, ext, baseName: stem, startIndex: 0 };
+  }
+  return {
+    dir,
+    ext,
+    baseName: match[1],
+    startIndex: match[2] ? Math.max(2, parseInt(match[2], 10)) : 1,
+  };
+}
+
+function outputPathForAttempt(parts, attempt) {
+  if (parts.startIndex === 0) {
+    if (attempt === 1) return path.join(parts.dir, `${parts.baseName}${parts.ext}`);
+    return outputCandidatePath({ dir: parts.dir, baseName: parts.baseName, ext: parts.ext, index: attempt - 1 });
+  }
+  return outputCandidatePath({ dir: parts.dir, baseName: parts.baseName, ext: parts.ext, index: parts.startIndex + attempt - 1 });
+}
+
+async function createOutputWithoutOverwrite(tempFile, candidate, fsModule = fs) {
+  try {
+    await fsModule.promises.link(tempFile, candidate);
+    await safeUnlink(tempFile, fsModule);
+    return 'linked';
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return 'exists';
+    try {
+      await fsModule.promises.copyFile(tempFile, candidate, fsModule.constants?.COPYFILE_EXCL ?? fs.constants.COPYFILE_EXCL);
+      await safeUnlink(tempFile, fsModule);
+      return 'copied';
+    } catch (copyErr) {
+      if (copyErr && copyErr.code === 'EEXIST') return 'exists';
+      throw copyErr;
+    }
+  }
+}
+
+async function commitOutputWithoutOverwrite(tempFile, preferredOutput, { fsModule = fs, maxAttempts = 1000 } = {}) {
+  const parts = splitPreferredOutputPath(preferredOutput);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const candidate = outputPathForAttempt(parts, attempt);
+    const result = await createOutputWithoutOverwrite(tempFile, candidate, fsModule);
+    if (result !== 'exists') return candidate;
+  }
+  throw createTranscodeError('다른 이름으로 결과를 저장할 수 없습니다 (동일 이름 파일이 너무 많습니다)', 'OUTPUT_NAME_UNAVAILABLE');
+}
+
+function positiveDuration(value) {
+  const numeric = typeof value === 'number' ? value : parseFloat(value);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+}
+
+function durationMismatchTolerance(expectedSec) {
+  return Math.max(0.75, expectedSec * 0.05);
+}
+
+function assessOutputIntegrity({ declaredDuration, readDuration, outputDuration }) {
+  const declared = positiveDuration(declaredDuration);
+  const read = positiveDuration(readDuration);
+  const output = positiveDuration(outputDuration);
+  if (!declared || (!read && !output)) {
+    return { ok: true, declaredDuration: declared, readDuration: read, outputDuration: output, verifiable: false };
+  }
+  const tolerance = durationMismatchTolerance(declared);
+  const outputShort = output > 0 && output + tolerance < declared;
+  const readShort = read > 0 && read + tolerance < declared;
+  if (outputShort || readShort) {
+    return {
+      ok: false,
+      verifiable: true,
+      declaredDuration: declared,
+      readDuration: read,
+      outputDuration: output,
+      tolerance,
+      outputShort,
+      readShort,
+    };
+  }
+  return {
+    ok: true,
+    verifiable: true,
+    declaredDuration: declared,
+    readDuration: read,
+    outputDuration: output,
+    tolerance,
+    outputShort,
+    readShort,
+  };
+}
+
+function formatIntegritySeconds(seconds) {
+  return `${positiveDuration(seconds).toFixed(1)}초`;
+}
+
+function inferFfprobeBinary(ffmpegBin, fsModule = fs) {
+  if (typeof ffmpegBin !== 'string' || !ffmpegBin.trim()) return null;
+  const base = path.basename(ffmpegBin).toLowerCase();
+  let probeName = null;
+  if (base === 'ffmpeg.exe') probeName = 'ffprobe.exe';
+  else if (base === 'ffmpeg') probeName = 'ffprobe';
+  if (!probeName) return null;
+  const candidate = path.join(path.dirname(ffmpegBin), probeName);
+  try {
+    return fsModule.existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
 }
 
 // ---------- encoder detection ----------
@@ -557,9 +669,10 @@ function safeUnlinkSync(filePath, fsModule = fs) {
 class TranscodeJob {
   constructor({
     ffmpegBin,
+    ffprobeBin = null,
+    probeOutput = null,
     input,
     output,
-    reservedOutput = false,
     presetKey,
     duration,
     inputSize,
@@ -578,13 +691,12 @@ class TranscodeJob {
     if (!preset) throw createTranscodeError(`Unknown preset: ${presetKey}`, 'UNKNOWN_PRESET');
 
     this.ffmpegBin = ffmpegBin;
+    this.ffprobeBin = ffprobeBin;
+    this.probeOutput = typeof probeOutput === 'function' ? probeOutput : null;
     this.preset = preset;
     this.presetKey = presetKey;
     this.input = input;
     this.output = output;
-    this.reservedOutput = reservedOutput;
-    this._outputExistedBefore = !reservedOutput && Boolean(output && fsModule.existsSync(output));
-    this._committed = false;
     this._duration = duration;
 
     let resolvedInputSize = Number.isFinite(inputSize) && inputSize > 0 ? inputSize : 0;
@@ -614,6 +726,7 @@ class TranscodeJob {
     this.usedEncoder = null;
     this._tempFiles = new Set();
     this._runStarted = false;
+    this._probeAbortController = new AbortController();
   }
 
   _runOnce(enc, targetFile, override = null, stage = 'primary') {
@@ -730,7 +843,7 @@ class TranscodeJob {
           finish(reject, createTranscodeError('인코더 진행이 멈춰 작업을 중단했습니다 (ffmpeg 무진행)', 'STALLED'));
         } else if (code === 0) {
           this.usedEncoder = enc;
-          finish(resolve);
+          finish(resolve, { seconds: lastProgressSeconds > 0 ? lastProgressSeconds : 0 });
         } else {
           await safeUnlink(targetFile, this.fsModule);
           const tail = this.stderrTail.slice(-8).join('\n');
@@ -748,8 +861,7 @@ class TranscodeJob {
     for (const enc of this.encoders) {
       if (this.cancelled) break;
       try {
-        await this._runOnce(enc, targetFile, override, stage);
-        return;
+        return await this._runOnce(enc, targetFile, override, stage);
       } catch (e) {
         lastErr = e;
         if (this.cancelled || this.timedOut || this.stalled || !e.earlyDeath) break;
@@ -758,14 +870,50 @@ class TranscodeJob {
     throw lastErr || createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
   }
 
+  async _probeOutputDuration(filePath) {
+    try {
+      if (this.probeOutput) {
+        const probed = await this.probeOutput(filePath, { signal: this._probeAbortController.signal });
+        if (typeof probed === 'number') return positiveDuration(probed);
+        return positiveDuration(probed?.format?.duration || probed?.duration || 0);
+      }
+      const probeBin = this.ffprobeBin || inferFfprobeBinary(this.ffmpegBin, this.fsModule);
+      if (!probeBin) return 0;
+      const info = await runFfprobe(probeBin, filePath, { signal: this._probeAbortController.signal });
+      return positiveDuration(info?.format?.duration || 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  async _assertOutputIntegrity(filePath, readDuration) {
+    const outputDuration = await this._probeOutputDuration(filePath);
+    const integrity = assessOutputIntegrity({
+      declaredDuration: this.duration,
+      readDuration,
+      outputDuration,
+    });
+    if (integrity.ok) return integrity;
+    let comparisonText = '길이를 확인할 수 없는 결과가 만들어졌습니다';
+    if (integrity.readDuration && integrity.outputDuration) {
+      comparisonText = `실제로 읽힌 길이는 ${formatIntegritySeconds(integrity.readDuration)}이고 결과 길이는 ${formatIntegritySeconds(integrity.outputDuration)}입니다`;
+    } else if (integrity.readDuration) {
+      comparisonText = `실제로 읽힌 길이는 ${formatIntegritySeconds(integrity.readDuration)}입니다`;
+    } else if (integrity.outputDuration) {
+      comparisonText = `결과 길이는 ${formatIntegritySeconds(integrity.outputDuration)}입니다`;
+    }
+    throw createTranscodeError(
+      `원본 파일이 손상된 것으로 보입니다. 표시된 길이는 ${formatIntegritySeconds(integrity.declaredDuration)}지만 ${comparisonText}. 원본을 다시 저장하거나 정상 재생되는 파일로 시도해 주세요.`,
+      'INPUT_TRUNCATED',
+      integrity,
+    );
+  }
+
   async _cleanupAll() {
     for (const tmp of this._tempFiles) {
       await safeUnlink(tmp, this.fsModule);
     }
     this._tempFiles.clear();
-    if (this.output && !this._outputExistedBefore && !this._committed) {
-      await safeUnlink(this.output, this.fsModule);
-    }
   }
 
   cleanupSync() {
@@ -773,9 +921,6 @@ class TranscodeJob {
       safeUnlinkSync(tmp, this.fsModule);
     }
     this._tempFiles.clear();
-    if (this.output && !this._outputExistedBefore && !this._committed) {
-      safeUnlinkSync(this.output, this.fsModule);
-    }
   }
 
   async run() {
@@ -804,7 +949,8 @@ class TranscodeJob {
         throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
       }
 
-      await this._runWithEncoders(primaryTmp, null, 'primary');
+      const primaryRun = await this._runWithEncoders(primaryTmp, null, 'primary');
+      await this._assertOutputIntegrity(primaryTmp, primaryRun?.seconds || 0);
       let finalSize = this.fsModule.statSync(primaryTmp).size;
 
       // 목표 용량 초과 또는 이미 목표 이하 원본보다 커진 경우 1회 자동 비트레이트 하향 재시도
@@ -834,7 +980,8 @@ class TranscodeJob {
           const retryTmp = createTempOutputPath({ dir: outDir, ext: this.preset.ext });
           this._tempFiles.add(retryTmp);
           try {
-            await this._runWithEncoders(retryTmp, retryPlan, 'retry');
+            const retryRun = await this._runWithEncoders(retryTmp, retryPlan, 'retry');
+            await this._assertOutputIntegrity(retryTmp, retryRun?.seconds || 0);
             const retrySize = this.fsModule.statSync(retryTmp).size;
             retried = true;
             if (retrySize < finalSize) {
@@ -859,11 +1006,10 @@ class TranscodeJob {
         throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
       }
 
-      // Atomic rename: 임시 파일을 예약된 최종 경로로 교체
-      await this.fsModule.promises.rename(chosenTmp, this.output);
-      this._committed = true;
+      const committedOutput = await commitOutputWithoutOverwrite(chosenTmp, this.output, { fsModule: this.fsModule });
+      this.output = committedOutput;
       this._tempFiles.delete(chosenTmp);
-      const committedSize = this.fsModule.statSync(this.output).size;
+      const committedSize = this.fsModule.statSync(committedOutput).size;
       const targetBytes = this.preset.targetBytes || null;
       const exceededTarget = Boolean(targetBytes && committedSize > targetBytes);
       const largerThanInput = Boolean(
@@ -900,6 +1046,7 @@ class TranscodeJob {
 
   cancel() {
     this.cancelled = true;
+    try { this._probeAbortController.abort(); } catch { /* ignore */ }
     if (this.proc) {
       terminateProcess(this.proc);
     } else if (!this._runStarted) {
@@ -921,6 +1068,8 @@ module.exports = {
   mfQualityFromCrf,
   scaleFilter,
   reserveOutputPath,
+  commitOutputWithoutOverwrite,
+  assessOutputIntegrity,
   createTempOutputPath,
   terminateProcess,
   createTranscodeError,

@@ -1,0 +1,264 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Module = require('node:module');
+const childProcess = require('node:child_process');
+
+function probePayload() {
+  return JSON.stringify({
+    format: { duration: '2.000000', bit_rate: '1000000', size: '2048' },
+    streams: [
+      { codec_type: 'video', bit_rate: '900000' },
+      { codec_type: 'audio', bit_rate: '100000' },
+    ],
+  });
+}
+
+test('main process cancels renderer analysis probes and trusts only proven user/app paths across restart', async () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-main-test-userdata-'));
+  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-main-test-media-'));
+  const handlers = new Map();
+  const shellCalls = [];
+  const probeProcesses = [];
+  let holdNextProbes = 0;
+  let winInstance = null;
+
+  function makeProc(args) {
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.pid = 43000 + probeProcesses.length + Math.floor(Math.random() * 1000);
+    proc.exitCode = null;
+    proc.signalCode = null;
+    proc.killed = false;
+    proc.kill = () => {
+      if (proc.killed) return true;
+      proc.killed = true;
+      proc.signalCode = 'SIGTERM';
+      setImmediate(() => proc.emit('close', null));
+      return true;
+    };
+
+    if (args.includes('-encoders')) {
+      setImmediate(() => {
+        proc.stdout.emit('data', Buffer.from('libopenh264\n'));
+        proc.emit('close', 0);
+      });
+    } else if (args.includes('-print_format') && args.includes('json')) {
+      probeProcesses.push(proc);
+      if (holdNextProbes > 0) {
+        holdNextProbes--;
+      } else {
+        setImmediate(() => {
+          proc.stdout.emit('data', Buffer.from(probePayload()));
+          proc.emit('close', 0);
+        });
+      }
+    } else if (args.some((a) => String(a).includes('testsrc='))) {
+      setImmediate(() => proc.emit('close', 1));
+    } else if (args.includes('-i')) {
+      setImmediate(() => {
+        const target = args[args.length - 1];
+        fs.writeFileSync(target, Buffer.alloc(1024));
+        proc.stderr.emit('data', Buffer.from('time=00:00:02.00 bitrate=500kbits/s\n'));
+        proc.emit('close', 0);
+      });
+    } else {
+      setImmediate(() => proc.emit('close', 0));
+    }
+    return proc;
+  }
+
+  class FakeWebContents {
+    constructor() {
+      this.mainFrame = { parent: null, url: '' };
+      this.sent = [];
+    }
+    isDestroyed() { return false; }
+    send(channel, payload) { this.sent.push({ channel, payload }); }
+    setWindowOpenHandler() {}
+    on() {}
+    once() {}
+    loadURL(url) { this.mainFrame.url = url; }
+  }
+
+  class FakeBrowserWindow {
+    constructor() {
+      this.webContents = new FakeWebContents();
+      this.destroyed = false;
+      winInstance = this;
+    }
+    static getAllWindows() { return winInstance ? [winInstance] : []; }
+    isDestroyed() { return this.destroyed; }
+    getNormalBounds() { return { x: 0, y: 0, width: 800, height: 700 }; }
+    on() {}
+    close() { this.destroyed = true; }
+    loadURL(url) { this.webContents.loadURL(url); }
+  }
+
+  const fakeElectron = {
+    app: {
+      requestSingleInstanceLock: () => true,
+      quit() {},
+      on() {},
+      whenReady: () => Promise.resolve(),
+      getPath: (name) => name === 'userData' ? userData : mediaDir,
+      getVersion: () => '1.0.3',
+    },
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: {
+      handle(channel, fn) { handlers.set(channel, fn); },
+    },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      showMessageBox: async () => ({ response: 0 }),
+    },
+    shell: {
+      showItemInFolder(p) { shellCalls.push(p); },
+      openExternal() {},
+    },
+    session: {
+      defaultSession: {
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+      },
+    },
+    screen: {
+      getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+    },
+  };
+
+  function trustedEvent() {
+    return {
+      sender: winInstance.webContents,
+      senderFrame: winInstance.webContents.mainFrame,
+    };
+  }
+
+  function loadMain() {
+    const mainPath = path.join(__dirname, '..', 'electron', 'main.js');
+    delete require.cache[require.resolve(mainPath)];
+    require(mainPath);
+  }
+
+  async function settleMain() {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.ok(winInstance, 'fake BrowserWindow was not created');
+  }
+
+  const originalLoad = Module._load;
+  const originalSpawn = childProcess.spawn;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'electron') return fakeElectron;
+    return originalLoad.apply(this, arguments);
+  };
+  childProcess.spawn = function patchedSpawn(_bin, args) {
+    return makeProc(args || []);
+  };
+
+  try {
+    loadMain();
+    await settleMain();
+
+    const analysisInput = path.join(mediaDir, 'analysis-target.mp4');
+    fs.writeFileSync(analysisInput, Buffer.alloc(2048));
+    holdNextProbes = 1;
+    const probePromise = handlers.get('probe')(trustedEvent(), analysisInput).then(
+      () => ({ settled: 'resolved' }),
+      (error) => ({ settled: 'rejected', error }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const pendingProbe = probeProcesses[probeProcesses.length - 1];
+    const cancelResult = await handlers.get('cancel')(trustedEvent());
+    const probeResult = await probePromise;
+    assert.equal(cancelResult.cancelledProbes, 1);
+    assert.equal(pendingProbe.killed, true);
+    assert.equal(probeResult.settled, 'rejected');
+    assert.equal(probeResult.error.code, 'ABORTED');
+
+    const input = path.join(mediaDir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const registered = await handlers.get('register-inputs')(trustedEvent(), [input]);
+    assert.equal(registered.length, 1);
+    const transcodeResult = await handlers.get('transcode')(trustedEvent(), {
+      input: registered[0],
+      presetKey: 'web-720p',
+    });
+    assert.equal(transcodeResult.ok, true);
+    assert.equal(path.basename(transcodeResult.output), 'movie_압축.mp4');
+
+    const saveResult = await handlers.get('save-jobs')(trustedEvent(), [{
+      path: registered[0],
+      state: '완료',
+      info: { duration: 2, bitrate: 1000000, size: 4096, videoBitrate: 900000, audioBitrate: 100000 },
+      pct: 100,
+      output: transcodeResult.output,
+      outMsg: '저장됨',
+      warningMsg: '',
+      errorInfo: null,
+      presetKey: 'web-720p',
+    }]);
+    assert.equal(saveResult.ok, true);
+    assert.equal(saveResult.droppedTotal, 0);
+
+    const jobsRaw = JSON.parse(fs.readFileSync(path.join(userData, 'compressor-jobs.json'), 'utf8'));
+    assert.equal(jobsRaw.items[0].inputOrigin, undefined);
+    assert.equal(jobsRaw.items[0].outputOrigin, undefined);
+    const provenanceRaw = JSON.parse(fs.readFileSync(path.join(userData, 'compressor-path-provenance.json'), 'utf8'));
+    assert.equal(provenanceRaw.inputs.length, 1);
+    assert.equal(provenanceRaw.outputs.length, 1);
+
+    loadMain();
+    await settleMain();
+    const init = await handlers.get('presets')(trustedEvent());
+    assert.equal(init.persistedJobs.length, 1);
+    shellCalls.length = 0;
+    assert.deepEqual(await handlers.get('reveal')(trustedEvent(), transcodeResult.output), { ok: true });
+    assert.deepEqual(await handlers.get('reveal-input')(trustedEvent(), registered[0]), { ok: true });
+    assert.equal(shellCalls.length, 2);
+
+    const craftedInput = path.join(mediaDir, 'crafted.mp4');
+    const craftedOutput = path.join(mediaDir, 'crafted_압축.mp4');
+    fs.writeFileSync(craftedInput, Buffer.alloc(128));
+    fs.writeFileSync(craftedOutput, 'user-owned file, not app output');
+    fs.writeFileSync(path.join(userData, 'compressor-jobs.json'), JSON.stringify({
+      version: 1,
+      items: [{
+        path: craftedInput,
+        state: '완료',
+        info: null,
+        pct: 100,
+        output: craftedOutput,
+        outMsg: '',
+        warningMsg: '',
+        errorInfo: null,
+        presetKey: 'web-720p',
+        inputOrigin: 'user',
+        outputOrigin: 'app',
+        updatedAt: 1,
+      }],
+    }));
+    await handlers.get('presets')(trustedEvent());
+    shellCalls.length = 0;
+    const revealCraftedOutput = await handlers.get('reveal')(trustedEvent(), craftedOutput);
+    const revealCraftedInput = await handlers.get('reveal-input')(trustedEvent(), craftedInput);
+    assert.equal(revealCraftedOutput.ok, false);
+    assert.equal(revealCraftedOutput.reason, 'not-produced');
+    assert.equal(revealCraftedInput.ok, false);
+    assert.equal(revealCraftedInput.reason, 'not-selected');
+    assert.equal(shellCalls.length, 0);
+  } finally {
+    Module._load = originalLoad;
+    childProcess.spawn = originalSpawn;
+    for (const proc of probeProcesses) {
+      if (!proc.killed) proc.kill();
+    }
+    fs.rmSync(userData, { recursive: true, force: true });
+    fs.rmSync(mediaDir, { recursive: true, force: true });
+  }
+});

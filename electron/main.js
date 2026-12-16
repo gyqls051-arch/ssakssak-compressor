@@ -18,14 +18,16 @@ const {
   validateMediaInputPath,
   isAllowedExternalUrl,
   normalizePathKey,
+  ALLOWED_MEDIA_EXTS,
 } = require('./security');
 const {
   readJsonFile,
   writeJsonFileAtomic,
   sanitizeSettings,
   sanitizeWindowBounds,
-  sanitizeJobsForSave,
+  prepareJobsForSave,
   normalizeJobsFile,
+  MAX_STORE_BYTES,
 } = require('./store');
 const {
   loadAlertPrefs,
@@ -66,6 +68,10 @@ let encoderPromise = null;
 
 const approvedOutputDirs = new Set();
 const producedOutputs = new Set();
+const producedOutputInputs = new Map();
+const userSelectedInputs = new Set();
+const activeProbeControllers = new Set();
+let provenanceLoaded = false;
 
 const jobManager = new TranscodeManager({
   getBinaries: () => ({ ffmpegBin, ffprobeBin }),
@@ -140,19 +146,130 @@ function scheduleWindowBoundsSave() {
 
 function isPlausibleOutputForInput(inputPath, outputPath) {
   if (typeof inputPath !== 'string' || typeof outputPath !== 'string' || !inputPath.trim() || !outputPath.trim()) return false;
+  if (inputPath.includes('\0') || outputPath.includes('\0')) return false;
   const ext = path.extname(outputPath).toLowerCase();
   if (ext !== '.mp4' && ext !== '.mp3') return false;
-  if (!path.basename(outputPath).includes('_압축')) return false;
+  const inputBase = path.basename(inputPath).replace(/\.[^.]+$/, '');
+  if (!inputBase) return false;
+  const outputBase = path.basename(outputPath, ext);
+  const expected = `${inputBase}_압축`;
+  let nameMatches = outputBase === expected;
+  if (!nameMatches && outputBase.startsWith(`${expected}_`)) {
+    nameMatches = /^\d+$/.test(outputBase.slice(expected.length + 1));
+  }
+  if (!nameMatches) return false;
   const inputDir = normalizePathKey(path.dirname(path.resolve(inputPath)));
   const outputDir = normalizePathKey(path.dirname(path.resolve(outputPath)));
   return inputDir === outputDir;
 }
 
-function rememberProducedOutput(outputPath, inputPath = null) {
+function pathKeyOrNull(filePath) {
+  try {
+    if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) return null;
+    return normalizePathKey(path.resolve(filePath));
+  } catch {
+    return null;
+  }
+}
+
+function storedInputKey(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.length > 32767 || filePath.includes('\0')) return null;
+  const ext = path.extname(filePath).toLowerCase();
+  if (!ALLOWED_MEDIA_EXTS.has(ext)) return null;
+  return pathKeyOrNull(filePath);
+}
+
+function provenanceFilePath() {
+  return path.join(app.getPath('userData'), 'compressor-path-provenance.json');
+}
+
+function persistPathProvenance() {
+  try {
+    const byteBudget = MAX_STORE_BYTES - 2048;
+    let bytes = Buffer.byteLength(JSON.stringify({ version: 1, inputs: [], outputs: [] }), 'utf8');
+    const inputs = [];
+    for (const input of [...userSelectedInputs].slice(-1000).reverse()) {
+      const cost = Buffer.byteLength(JSON.stringify(input), 'utf8') + 1;
+      if (bytes + cost > byteBudget) break;
+      inputs.unshift(input);
+      bytes += cost;
+    }
+    const outputs = [];
+    const outputEntries = [...producedOutputInputs.entries()]
+      .filter(([outputKey]) => producedOutputs.has(outputKey))
+      .slice(-1000)
+      .reverse();
+    for (const [output, input] of outputEntries) {
+      const entry = { input, output };
+      const cost = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1;
+      if (bytes + cost > byteBudget) break;
+      outputs.unshift(entry);
+      bytes += cost;
+    }
+    writeJsonFileAtomic(provenanceFilePath(), { version: 1, inputs, outputs });
+  } catch (err) {
+    console.warn('[jobs] failed to persist path provenance:', err?.message || err);
+  }
+}
+
+function loadPathProvenance() {
+  if (provenanceLoaded) return;
+  provenanceLoaded = true;
+  const raw = readJsonFile(provenanceFilePath(), { fallback: null });
+  if (!raw || typeof raw !== 'object') return;
+
+  if (Array.isArray(raw.inputs)) {
+    for (const value of raw.inputs.slice(-1000)) {
+      const filePath = typeof value === 'string' ? value : value?.path;
+      const key = storedInputKey(filePath);
+      if (key) userSelectedInputs.add(key);
+    }
+  }
+
+  if (Array.isArray(raw.outputs)) {
+    for (const value of raw.outputs.slice(-1000)) {
+      if (!value || typeof value !== 'object') continue;
+      const inputPath = typeof value.input === 'string' ? value.input : '';
+      const outputPath = typeof value.output === 'string' ? value.output : '';
+      const inputKey = storedInputKey(inputPath);
+      const outputKey = pathKeyOrNull(outputPath);
+      if (!inputKey || !outputKey || !isPlausibleOutputForInput(inputPath, outputPath)) continue;
+      producedOutputs.add(outputKey);
+      producedOutputInputs.set(outputKey, inputKey);
+    }
+  }
+}
+
+function rememberUserSelectedInput(filePath, { validateExisting = true, persist = true } = {}) {
+  try {
+    let canonical = null;
+    if (validateExisting) {
+      canonical = validateMediaInputPath(filePath);
+    } else if (storedInputKey(filePath)) {
+      canonical = path.resolve(filePath);
+    }
+    if (!canonical) return null;
+    const key = normalizePathKey(canonical);
+    const isNew = !userSelectedInputs.has(key);
+    userSelectedInputs.add(key);
+    if (isNew && persist) persistPathProvenance();
+    return canonical;
+  } catch {
+    return null;
+  }
+}
+
+function rememberProducedOutput(outputPath, inputPath = null, { persist = true } = {}) {
   if (typeof outputPath !== 'string' || !outputPath.trim() || outputPath.includes('\0')) return false;
   if (inputPath && !isPlausibleOutputForInput(inputPath, outputPath)) return false;
   try {
-    producedOutputs.add(normalizePathKey(path.resolve(outputPath)));
+    const outputKey = normalizePathKey(path.resolve(outputPath));
+    producedOutputs.add(outputKey);
+    if (inputPath) {
+      const inputKey = pathKeyOrNull(inputPath);
+      if (inputKey) producedOutputInputs.set(outputKey, inputKey);
+    }
+    if (persist) persistPathProvenance();
     return true;
   } catch {
     return false;
@@ -162,15 +279,23 @@ function rememberProducedOutput(outputPath, inputPath = null) {
 function readPersistedJobs() {
   const raw = readJsonFile(jobsFilePath(), { fallback: null });
   const normalized = normalizeJobsFile(raw);
-  for (const item of normalized.items) {
-    if (item.output) rememberProducedOutput(item.output, item.path);
-  }
   return normalized.items;
 }
 
 function persistJobs(items) {
-  const payload = { version: 1, items: sanitizeJobsForSave(items) };
-  writeJsonFileAtomic(jobsFilePath(), payload);
+  const plan = prepareJobsForSave(items, { maxBytes: MAX_STORE_BYTES });
+  const payload = { version: 1, items: plan.items };
+  writeJsonFileAtomic(jobsFilePath(), payload, { maxBytes: MAX_STORE_BYTES });
+  return {
+    kept: plan.items.length,
+    bytes: plan.bytes,
+    maxBytes: plan.maxBytes,
+    maxItems: plan.maxItems,
+    droppedCompleted: plan.droppedCompleted,
+    droppedOther: plan.droppedOther,
+    droppedTotal: plan.droppedTotal,
+    truncated: plan.truncated,
+  };
 }
 
 async function performUpdateCheck({ manual = false } = {}) {
@@ -325,6 +450,7 @@ if (gotSingleInstanceLock) {
 
     ffmpegBin = resolveBinary('ffmpeg.exe');
     ffprobeBin = resolveBinary('ffprobe.exe');
+    loadPathProvenance();
 
     // Open window immediately without blocking on hardware encoder probing (Minor 9)
     createWindow();
@@ -397,7 +523,17 @@ handleTrusted('select-files', async () => {
     properties: ['openFile', 'multiSelections'],
     filters: [{ name: '동영상', extensions: ['mp4', 'mkv', 'mov', 'avi', 'webm', 'm4v', 'wmv', 'flv', 'ts', 'mts', 'm2ts', 'mpg', 'mpeg'] }],
   });
-  return r.canceled ? [] : r.filePaths;
+  if (r.canceled) return [];
+  const selected = r.filePaths.map((filePath) => rememberUserSelectedInput(filePath, { persist: false })).filter(Boolean);
+  if (selected.length) persistPathProvenance();
+  return selected;
+});
+
+handleTrusted('register-inputs', (_e, paths) => {
+  if (!Array.isArray(paths)) return [];
+  const registered = paths.slice(0, 1000).map((filePath) => rememberUserSelectedInput(filePath, { persist: false })).filter(Boolean);
+  if (registered.length) persistPathProvenance();
+  return registered;
 });
 
 handleTrusted('select-output-dir', async () => {
@@ -418,15 +554,21 @@ handleTrusted('select-output-dir', async () => {
 handleTrusted('probe', async (_e, filePath) => {
   if (!ffprobeBin) throw new Error('ffprobe.exe를 찾을 수 없습니다 (resources/bin)');
   const canonicalInput = validateMediaInputPath(filePath);
-  const info = await runFfprobe(ffprobeBin, canonicalInput);
-  const metrics = extractProbeMetrics(info, canonicalInput);
-  return {
-    duration: metrics.duration,
-    bitrate: metrics.inputBitrate,
-    size: metrics.inputSize,
-    videoBitrate: metrics.inputVideoBitrate,
-    audioBitrate: metrics.inputAudioBitrate,
-  };
+  const controller = new AbortController();
+  activeProbeControllers.add(controller);
+  try {
+    const info = await runFfprobe(ffprobeBin, canonicalInput, { signal: controller.signal });
+    const metrics = extractProbeMetrics(info, canonicalInput);
+    return {
+      duration: metrics.duration,
+      bitrate: metrics.inputBitrate,
+      size: metrics.inputSize,
+      videoBitrate: metrics.inputVideoBitrate,
+      audioBitrate: metrics.inputAudioBitrate,
+    };
+  } finally {
+    activeProbeControllers.delete(controller);
+  }
 });
 
 handleTrusted('assess-fit', (_e, args) => {
@@ -444,15 +586,27 @@ handleTrusted('assess-fit', (_e, args) => {
 });
 
 handleTrusted('transcode', async (e, payload) => {
-  return await jobManager.transcode(payload, {
+  const result = await jobManager.transcode(payload, {
     onProgress: (p) => {
       if (!e.sender.isDestroyed()) e.sender.send('progress', p);
     },
   });
+  if (result?.ok && result.output) {
+    rememberProducedOutput(result.output, payload?.input);
+  }
+  return result;
 });
 
 handleTrusted('cancel', () => {
-  jobManager.cancel();
+  const cancelledJob = jobManager.cancel();
+  let cancelledProbes = 0;
+  for (const controller of activeProbeControllers) {
+    try {
+      controller.abort();
+      cancelledProbes++;
+    } catch { /* ignore */ }
+  }
+  return { ok: true, cancelledJob, cancelledProbes };
 });
 
 handleTrusted('set-batch-running', (_e, active) => {
@@ -462,8 +616,8 @@ handleTrusted('set-batch-running', (_e, active) => {
 handleTrusted('save-jobs', (_e, items) => {
   if (!Array.isArray(items)) return { ok: false, reason: 'invalid' };
   try {
-    persistJobs(items);
-    return { ok: true };
+    const persisted = persistJobs(items);
+    return { ok: true, ...persisted };
   } catch (err) {
     console.warn('[jobs] failed to persist queue:', err?.message || err);
     return { ok: false, reason: 'write_failed' };
@@ -508,6 +662,10 @@ handleTrusted('reveal', (_e, p) => {
 });
 
 handleTrusted('reveal-input', (_e, p) => {
+  const key = pathKeyOrNull(p);
+  if (!key || !userSelectedInputs.has(key)) {
+    return { ok: false, reason: 'not-selected', message: '사용자가 직접 선택한 원본 파일만 폴더에서 열 수 있어요.' };
+  }
   try {
     const canonical = validateMediaInputPath(p);
     shell.showItemInFolder(canonical);

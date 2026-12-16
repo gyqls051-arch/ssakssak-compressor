@@ -5,9 +5,11 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const MAX_STORE_BYTES = 1024 * 1024;
-const MAX_QUEUE_ITEMS = 100;
+const MAX_QUEUE_ITEMS = 1000;
 const JOB_STATES = new Set(['대기', '진행', '재시도', '완료', '실패', '취소', '용량 초과', '원본보다 큼', '중단됨']);
 const ACTIVE_STATES = new Set(['진행', '재시도']);
+const COMPLETED_JOB_STATES = new Set(['완료', '용량 초과', '원본보다 큼']);
+const INACTIVE_TERMINAL_JOB_STATES = new Set(['실패', '취소', '중단됨']);
 
 function isLink(pathTarget, fsModule = fs) {
   try {
@@ -22,7 +24,7 @@ function assertPlainPath(target, fsModule = fs) {
   const parsed = path.parse(resolved);
   const rel = resolved.slice(parsed.root.length);
   let current = parsed.root;
-  for (const segment of rel.split(/[\/]+/).filter(Boolean)) {
+  for (const segment of rel.split(path.sep).filter(Boolean)) {
     current = path.join(current, segment);
     if (isLink(current, fsModule)) {
       throw new Error(`심볼릭 링크 경로에는 설정을 저장할 수 없습니다: ${current}`);
@@ -44,13 +46,16 @@ function readJsonFile(file, { fallback = null, maxBytes = MAX_STORE_BYTES, fsMod
   }
 }
 
-function writeJsonFileAtomic(file, data, { fsModule = fs } = {}) {
+function writeJsonFileAtomic(file, data, { fsModule = fs, maxBytes = MAX_STORE_BYTES } = {}) {
   const target = assertPlainPath(file, fsModule);
   const dir = path.dirname(target);
   fsModule.mkdirSync(dir, { recursive: true });
   assertPlainPath(target, fsModule);
 
-  const payload = JSON.stringify(data, null, 2) + '\n';
+  const payload = JSON.stringify(data) + '\n';
+  if (Buffer.byteLength(payload, 'utf8') > maxBytes) {
+    throw Object.assign(new Error(`저장 파일이 허용 한도(${maxBytes} bytes)를 초과합니다`), { code: 'STORE_TOO_LARGE' });
+  }
   const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(5).toString('hex')}.tmp`);
   let fd = null;
   try {
@@ -160,9 +165,84 @@ function sanitizeJobItem(raw) {
   };
 }
 
+function jobsPayloadBytes(items) {
+  return Buffer.byteLength(JSON.stringify({ version: 1, items }) + '\n', 'utf8');
+}
+
+function jobSortTime(item) {
+  return Number.isFinite(item?.updatedAt) ? item.updatedAt : 0;
+}
+
+function prepareJobsForSave(items, { maxBytes = MAX_STORE_BYTES, maxItems = MAX_QUEUE_ITEMS } = {}) {
+  const sanitized = Array.isArray(items) ? items.map(sanitizeJobItem).filter(Boolean) : [];
+  const entries = sanitized.map((item, index) => ({
+    item,
+    index,
+    bytes: Buffer.byteLength(JSON.stringify(item), 'utf8'),
+  }));
+  let totalBytes = jobsPayloadBytes(sanitized);
+  let droppedCompleted = 0;
+  let droppedOther = 0;
+
+  const fits = () => entries.length <= maxItems && totalBytes <= maxBytes;
+  const dropAt = (position) => {
+    const [entry] = entries.splice(position, 1);
+    if (!entry) return;
+    totalBytes -= entry.bytes + (entries.length >= 1 ? 1 : 0);
+    if (COMPLETED_JOB_STATES.has(entry.item.state)) droppedCompleted++;
+    else droppedOther++;
+  };
+  const oldestPosition = (predicate) => {
+    let best = -1;
+    let bestTime = Infinity;
+    let bestIndex = Infinity;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!predicate(entry.item)) continue;
+      const time = jobSortTime(entry.item);
+      if (time < bestTime || (time === bestTime && entry.index < bestIndex)) {
+        best = i;
+        bestTime = time;
+        bestIndex = entry.index;
+      }
+    }
+    return best;
+  };
+  const dropWhileOverLimit = (predicate) => {
+    while (!fits()) {
+      const position = oldestPosition(predicate);
+      if (position < 0) return false;
+      dropAt(position);
+    }
+    return true;
+  };
+
+  if (!fits()) {
+    dropWhileOverLimit((item) => COMPLETED_JOB_STATES.has(item.state));
+  }
+  if (!fits()) {
+    dropWhileOverLimit((item) => INACTIVE_TERMINAL_JOB_STATES.has(item.state));
+  }
+  if (!fits()) {
+    dropWhileOverLimit(() => true);
+  }
+
+  const finalItems = entries.map((entry) => entry.item);
+  totalBytes = jobsPayloadBytes(finalItems);
+  return {
+    items: finalItems,
+    bytes: totalBytes,
+    maxBytes,
+    maxItems,
+    droppedCompleted,
+    droppedOther,
+    droppedTotal: droppedCompleted + droppedOther,
+    truncated: droppedCompleted + droppedOther > 0,
+  };
+}
+
 function sanitizeJobsForSave(items) {
-  if (!Array.isArray(items)) return [];
-  return items.slice(0, MAX_QUEUE_ITEMS).map(sanitizeJobItem).filter(Boolean);
+  return prepareJobsForSave(items).items;
 }
 
 function normalizeJobsFile(raw) {
@@ -187,6 +267,8 @@ module.exports = {
   MAX_QUEUE_ITEMS,
   JOB_STATES,
   ACTIVE_STATES,
+  COMPLETED_JOB_STATES,
+  INACTIVE_TERMINAL_JOB_STATES,
   assertPlainPath,
   readJsonFile,
   writeJsonFileAtomic,
@@ -197,6 +279,7 @@ module.exports = {
   sanitizeProbeInfo,
   sanitizeErrorInfo,
   sanitizeJobItem,
+  prepareJobsForSave,
   sanitizeJobsForSave,
   normalizeJobsFile,
 };

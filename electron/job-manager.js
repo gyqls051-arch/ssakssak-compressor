@@ -104,7 +104,6 @@ class TranscodeManager {
       cancelled: false,
       job: null,
       donePromise,
-      reservedOutput: null,
     };
     this.activeTask = task;
 
@@ -140,18 +139,16 @@ class TranscodeManager {
         ext: preset.ext,
         fsModule: this.fsModule,
       });
-      task.reservedOutput = output;
-
       if (task.cancelled || abortController.signal.aborted) {
-        try { await this.fsModule.promises.unlink(output); } catch { /* ignore */ }
         return { ok: false, cancelled: true, code: 'ABORTED', message: '사용자에 의해 취소됨' };
       }
 
       const job = new this.TranscodeJobClass({
         ffmpegBin,
+        ffprobeBin,
+        probeOutput: (filePath, options) => this.runFfprobeImpl(ffprobeBin, filePath, options),
         input: canonicalInput,
         output,
-        reservedOutput: true,
         presetKey,
         duration: metrics.duration,
         inputSize: metrics.inputSize,
@@ -230,8 +227,6 @@ class TranscodeManager {
     // Fallback sync cleanup if process did not settle within timeout
     if (task.job) {
       task.job.cleanupSync();
-    } else if (task.reservedOutput) {
-      try { this.fsModule.unlinkSync(task.reservedOutput); } catch { /* ignore */ }
     }
   }
 }

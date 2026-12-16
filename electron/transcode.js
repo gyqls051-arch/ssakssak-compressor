@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { runFfprobe } = require('./ffprobe');
+const { PREMATURE_END_RE, STREAM_MAP_RE, assessStreamIntegrity, reviewMessage } = require('./integrity');
 
 // ---------- helpers ----------
 
@@ -671,6 +672,8 @@ class TranscodeJob {
     ffmpegBin,
     ffprobeBin = null,
     probeOutput = null,
+    inputInfo = null,
+    tempRegistry = null,
     input,
     output,
     presetKey,
@@ -693,6 +696,8 @@ class TranscodeJob {
     this.ffmpegBin = ffmpegBin;
     this.ffprobeBin = ffprobeBin;
     this.probeOutput = typeof probeOutput === 'function' ? probeOutput : null;
+    this.inputInfo = inputInfo;
+    this.tempRegistry = tempRegistry;
     this.preset = preset;
     this.presetKey = presetKey;
     this.input = input;
@@ -754,6 +759,17 @@ class TranscodeJob {
       let settled = false;
       let lastProgressSeconds = -1;
       let lastProgressFrame = -1;
+      let pendingLine = '';
+      let prematureEnd = false;
+      const mapping = new Map();
+      const readLine = (line) => {
+        if (!line.trim()) return;
+        this.stderrTail.push(line);
+        if (this.stderrTail.length > 30) this.stderrTail.shift();
+        if (PREMATURE_END_RE.test(line)) prematureEnd = true;
+        const link = STREAM_MAP_RE.exec(line);
+        if (link) mapping.set(Number(link[2]), Number(link[1]));
+      };
       this.proc = this.spawnImpl(this.ffmpegBin, args, { windowsHide: true });
 
       let overallTimer = null;
@@ -792,11 +808,9 @@ class TranscodeJob {
 
       this.proc.stderr.on('data', (chunk) => {
         const text = chunk.toString('utf8');
-        for (const line of text.split(/\r?\n/)) {
-          if (!line.trim()) continue;
-          this.stderrTail.push(line);
-          if (this.stderrTail.length > 30) this.stderrTail.shift();
-        }
+        const lines = (pendingLine + text).split(/\r\n|\r|\n/);
+        pendingLine = lines.pop().slice(-4096);
+        lines.forEach(readLine);
         let advanced = false;
         const tm = text.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
         if (tm) {
@@ -828,6 +842,8 @@ class TranscodeJob {
       });
 
       this.proc.on('close', async (code) => {
+        readLine(pendingLine);
+        pendingLine = '';
         const wasCancelled = this.cancelled;
         const wasTimedOut = this.timedOut;
         const wasStalled = this.stalled;
@@ -843,7 +859,7 @@ class TranscodeJob {
           finish(reject, createTranscodeError('인코더 진행이 멈춰 작업을 중단했습니다 (ffmpeg 무진행)', 'STALLED'));
         } else if (code === 0) {
           this.usedEncoder = enc;
-          finish(resolve, { seconds: lastProgressSeconds > 0 ? lastProgressSeconds : 0 });
+          finish(resolve, { seconds: lastProgressSeconds > 0 ? lastProgressSeconds : 0, mapping, prematureEnd });
         } else {
           await safeUnlink(targetFile, this.fsModule);
           const tail = this.stderrTail.slice(-8).join('\n');
@@ -861,6 +877,8 @@ class TranscodeJob {
     for (const enc of this.encoders) {
       if (this.cancelled) break;
       try {
+        // 앞 인코더가 실패하면 파일이 지워지므로 시도마다 새로 등록한다.
+        this.tempRegistry?.claim(targetFile);
         return await this._runOnce(enc, targetFile, override, stage);
       } catch (e) {
         lastErr = e;
@@ -870,66 +888,83 @@ class TranscodeJob {
     throw lastErr || createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
   }
 
-  async _probeOutputDuration(filePath) {
+  async _probe(filePath) {
     try {
-      if (this.probeOutput) {
-        const probed = await this.probeOutput(filePath, { signal: this._probeAbortController.signal });
-        if (typeof probed === 'number') return positiveDuration(probed);
-        return positiveDuration(probed?.format?.duration || probed?.duration || 0);
-      }
+      const options = { signal: this._probeAbortController.signal };
+      if (this.probeOutput) return await this.probeOutput(filePath, options);
       const probeBin = this.ffprobeBin || inferFfprobeBinary(this.ffmpegBin, this.fsModule);
-      if (!probeBin) return 0;
-      const info = await runFfprobe(probeBin, filePath, { signal: this._probeAbortController.signal });
-      return positiveDuration(info?.format?.duration || 0);
+      return probeBin ? await runFfprobe(probeBin, filePath, options) : null;
     } catch {
-      return 0;
+      return null;
     }
   }
 
-  async _assertOutputIntegrity(filePath, readDuration) {
-    const outputDuration = await this._probeOutputDuration(filePath);
-    const integrity = assessOutputIntegrity({
-      declaredDuration: this.duration,
-      readDuration,
-      outputDuration,
-    });
-    if (integrity.ok) return integrity;
-    let comparisonText = '길이를 확인할 수 없는 결과가 만들어졌습니다';
-    if (integrity.readDuration && integrity.outputDuration) {
-      comparisonText = `실제로 읽힌 길이는 ${formatIntegritySeconds(integrity.readDuration)}이고 결과 길이는 ${formatIntegritySeconds(integrity.outputDuration)}입니다`;
-    } else if (integrity.readDuration) {
-      comparisonText = `실제로 읽힌 길이는 ${formatIntegritySeconds(integrity.readDuration)}입니다`;
-    } else if (integrity.outputDuration) {
-      comparisonText = `결과 길이는 ${formatIntegritySeconds(integrity.outputDuration)}입니다`;
+  // 잘린 것이 확실하면 던지고, 확신할 수 없으면 결과를 남기며 보여 줄 안내문을 돌려준다.
+  async _checkIntegrity(filePath, run) {
+    if (!this.inputInfo) this.inputInfo = await this._probe(this.input);
+    if (this.cancelled) throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
+    const outputInfo = await this._probe(filePath);
+    if (!this.inputInfo?.streams?.length || !outputInfo?.streams?.length) {
+      const coarse = assessOutputIntegrity({
+        declaredDuration: this.duration,
+        readDuration: run?.seconds,
+        outputDuration: outputInfo?.format?.duration,
+      });
+      if (run?.prematureEnd) return reviewMessage({ reason: 'ended-early' });
+      if (coarse.ok) return null;
+      return reviewMessage({
+        reason: 'short',
+        expected: coarse.declaredDuration,
+        actual: coarse.outputDuration || coarse.readDuration,
+      });
     }
-    throw createTranscodeError(
-      `원본 파일이 손상된 것으로 보입니다. 표시된 길이는 ${formatIntegritySeconds(integrity.declaredDuration)}지만 ${comparisonText}. 원본을 다시 저장하거나 정상 재생되는 파일로 시도해 주세요.`,
-      'INPUT_TRUNCATED',
-      integrity,
-    );
+    const result = assessStreamIntegrity({
+      sourceInfo: this.inputInfo,
+      outputInfo,
+      mapping: run?.mapping,
+      prematureEnd: run?.prematureEnd,
+    });
+    if (result.verdict === 'truncated') {
+      throw createTranscodeError(
+        `원본 파일이 손상된 것으로 보입니다. 표시된 길이는 ${formatIntegritySeconds(result.expected)}지만 실제로 읽힌 길이는 ${formatIntegritySeconds(result.actual)}입니다. 원본을 다시 저장하거나 정상 재생되는 파일로 시도해 주세요.`,
+        'INPUT_TRUNCATED',
+        result,
+      );
+    }
+    return result.verdict === 'review' ? reviewMessage(result) : null;
+  }
+
+  _newTemp(ext, dir) {
+    const tmp = createTempOutputPath({ dir, ext });
+    this._tempFiles.add(tmp);
+    return tmp;
+  }
+
+  _forgetTemp(tmp) {
+    this._tempFiles.delete(tmp);
+    this.tempRegistry?.release(tmp);
   }
 
   async _cleanupAll() {
     for (const tmp of this._tempFiles) {
       await safeUnlink(tmp, this.fsModule);
+      this._forgetTemp(tmp);
     }
-    this._tempFiles.clear();
   }
 
   cleanupSync() {
     for (const tmp of this._tempFiles) {
       safeUnlinkSync(tmp, this.fsModule);
+      this._forgetTemp(tmp);
     }
-    this._tempFiles.clear();
   }
 
   async run() {
     this._runStarted = true;
     const outDir = path.dirname(this.output);
-    const primaryTmp = createTempOutputPath({ dir: outDir, ext: this.preset.ext });
-    this._tempFiles.add(primaryTmp);
-
-    let chosenTmp = primaryTmp;
+    let primaryTmp = null;
+    let chosenTmp = null;
+    let integrityWarning = null;
     let retried = false;
     let preFit = null;
 
@@ -949,8 +984,10 @@ class TranscodeJob {
         throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
       }
 
+      primaryTmp = this._newTemp(this.preset.ext, outDir);
+      chosenTmp = primaryTmp;
       const primaryRun = await this._runWithEncoders(primaryTmp, null, 'primary');
-      await this._assertOutputIntegrity(primaryTmp, primaryRun?.seconds || 0);
+      integrityWarning = await this._checkIntegrity(primaryTmp, primaryRun);
       let finalSize = this.fsModule.statSync(primaryTmp).size;
 
       // 목표 용량 초과 또는 이미 목표 이하 원본보다 커진 경우 1회 자동 비트레이트 하향 재시도
@@ -977,25 +1014,26 @@ class TranscodeJob {
               : '원본보다 커지지 않도록 비트레이트를 낮춰 1회 재시도 중…',
           });
 
-          const retryTmp = createTempOutputPath({ dir: outDir, ext: this.preset.ext });
-          this._tempFiles.add(retryTmp);
+          let retryTmp = null;
           try {
+            retryTmp = this._newTemp(this.preset.ext, outDir);
             const retryRun = await this._runWithEncoders(retryTmp, retryPlan, 'retry');
-            await this._assertOutputIntegrity(retryTmp, retryRun?.seconds || 0);
+            const retryWarning = await this._checkIntegrity(retryTmp, retryRun);
             const retrySize = this.fsModule.statSync(retryTmp).size;
             retried = true;
             if (retrySize < finalSize) {
               await safeUnlink(primaryTmp, this.fsModule);
-              this._tempFiles.delete(primaryTmp);
+              this._forgetTemp(primaryTmp);
               chosenTmp = retryTmp;
+              integrityWarning = retryWarning;
               finalSize = retrySize;
             } else {
               await safeUnlink(retryTmp, this.fsModule);
-              this._tempFiles.delete(retryTmp);
+              this._forgetTemp(retryTmp);
             }
           } catch (retryErr) {
             await safeUnlink(retryTmp, this.fsModule);
-            this._tempFiles.delete(retryTmp);
+            this._forgetTemp(retryTmp);
             if (this.cancelled) throw retryErr;
             // 재시도 실패 시 1차 결과가 남아있으므로 정직한 경고와 함께 반환
           }
@@ -1008,7 +1046,7 @@ class TranscodeJob {
 
       const committedOutput = await commitOutputWithoutOverwrite(chosenTmp, this.output, { fsModule: this.fsModule });
       this.output = committedOutput;
-      this._tempFiles.delete(chosenTmp);
+      this._forgetTemp(chosenTmp);
       const committedSize = this.fsModule.statSync(committedOutput).size;
       const targetBytes = this.preset.targetBytes || null;
       const exceededTarget = Boolean(targetBytes && committedSize > targetBytes);
@@ -1037,6 +1075,7 @@ class TranscodeJob {
         retried,
         usedEncoder: this.usedEncoder,
         warning,
+        integrityWarning,
       };
     } catch (err) {
       await this._cleanupAll();

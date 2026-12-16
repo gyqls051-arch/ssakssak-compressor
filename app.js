@@ -543,7 +543,7 @@ function renderItem(q) {
 
   // Target-fit / post-conversion warning / already-under-target info note
   const stateNotes = [];
-  if (isWarnState && q.warningMsg) stateNotes.push(q.warningMsg);
+  if (TERMINAL_STATES.has(q.state) && q.warningMsg) stateNotes.push(q.warningMsg);
   if (TERMINAL_STATES.has(q.state) && q.outputAccessMsg) stateNotes.push(q.outputAccessMsg);
   if (stateNotes.length) {
     noteSlot.className = 'card-note warn';
@@ -734,6 +734,7 @@ async function runBatch(targets) {
   let exceededCount = 0;
   let largerCount = 0;
   let failedCount = 0;
+  let reviewCount = 0;
   let cancelled = false;
   let totalInBytes = 0;
   let totalOutBytes = 0;
@@ -821,6 +822,11 @@ async function runBatch(targets) {
           q.outMsg = `${fmtMB(r.outSize)} 저장됨${savedTxt}${retryTxt}`;
           doneCount++;
         }
+        // 길이를 확신할 수 없을 때는 결과를 남기고 확인만 권한다.
+        if (r.integrityWarning) {
+          q.warningMsg = [q.warningMsg, r.integrityWarning].filter(Boolean).join(' ');
+          reviewCount++;
+        }
       }
     } catch (e) {
       q.stageMsg = '';
@@ -863,14 +869,16 @@ async function runBatch(targets) {
   } else if (doneCount > 0 && failedCount === 0 && exceededCount === 0 && largerCount === 0) {
     const ratio = totalInBytes > 0 ? Math.max(0, Math.round((1 - totalOutBytes / totalInBytes) * 100)) : 0;
     const sizeSummary = totalInBytes > 0 ? ` — ${fmtMB(totalInBytes)} → ${fmtMB(totalOutBytes)} (${ratio}% 절감)` : '';
-    showBatchSummary(`${doneCount}개 파일 압축을 완료했어요${sizeSummary}`, 'ok');
+    const reviewTxt = reviewCount ? `\n${reviewCount}개는 카드의 안내를 읽고 결과를 한 번 재생해 확인해 주세요.` : '';
+    showBatchSummary(`${doneCount}개 파일 압축을 완료했어요${sizeSummary}${reviewTxt}`, reviewCount ? 'warn' : 'ok');
   } else if (doneCount + exceededCount + largerCount > 0) {
     const parts = [];
     if (doneCount) parts.push(`완료 ${doneCount}개`);
     if (exceededCount) parts.push(`목표 용량 초과 ${exceededCount}개`);
     if (largerCount) parts.push(`원본보다 큼 ${largerCount}개`);
     if (failedCount) parts.push(`실패 ${failedCount}개`);
-    showBatchSummary(`배치 압축 종료: ${parts.join(' · ')}`, exceededCount || largerCount || failedCount ? 'warn' : 'ok');
+    if (reviewCount) parts.push(`재생 확인 필요 ${reviewCount}개`);
+    showBatchSummary(`배치 압축 종료: ${parts.join(' · ')}`, exceededCount || largerCount || failedCount || reviewCount ? 'warn' : 'ok');
   } else if (failedCount > 0) {
     showBatchSummary(`${failedCount}개 파일 압축에 실패했어요. 각 카드의 원인과 권장 조치를 확인해 주세요.`, 'err');
   } else if (persistNotice) {

@@ -11,6 +11,7 @@ const {
 } = require('./transcode');
 const { runFfprobe } = require('./ffprobe');
 const { TranscodeManager, extractProbeMetrics } = require('./job-manager');
+const { TempRegistry } = require('./temp-registry');
 const { checkLatestRelease } = require('./update-policy');
 const {
   assertTrustedSender,
@@ -84,6 +85,19 @@ const jobManager = new TranscodeManager({
   producedOutputs,
 });
 
+
+// 강제 종료로 남은 임시 파일 정리. 이전 ffmpeg 가 아직 파일을 붙잡고 있을 수 있어 몇 번 더 본다.
+function startTempCleanup() {
+  const registry = new TempRegistry({ file: path.join(app.getPath('userData'), 'compressor-temp-files.json') });
+  jobManager.tempRegistry = registry;
+  const delays = [5000, 30000, 120000, 600000];
+  const sweep = () => {
+    if (registry.sweep().pending === 0 || !delays.length) return;
+    const timer = setTimeout(sweep, delays.shift());
+    if (timer.unref) timer.unref();
+  };
+  sweep();
+}
 
 function settingsFilePath() {
   return path.join(app.getPath('userData'), 'compressor-settings.json');
@@ -451,6 +465,7 @@ if (gotSingleInstanceLock) {
     ffmpegBin = resolveBinary('ffmpeg.exe');
     ffprobeBin = resolveBinary('ffprobe.exe');
     loadPathProvenance();
+    startTempCleanup();
 
     // Open window immediately without blocking on hardware encoder probing (Minor 9)
     createWindow();

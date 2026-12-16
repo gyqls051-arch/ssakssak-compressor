@@ -44,6 +44,7 @@ class TranscodeManager {
     runFfprobeImpl = runFfprobe,
     TranscodeJobClass = TranscodeJob,
     reserveOutputPathImpl = reserveOutputPath,
+    tempRegistry = null,
     fsModule = fs,
   }) {
     this.getBinaries = getBinaries;
@@ -53,6 +54,7 @@ class TranscodeManager {
     this.runFfprobeImpl = runFfprobeImpl;
     this.TranscodeJobClass = TranscodeJobClass;
     this.reserveOutputPathImpl = reserveOutputPathImpl;
+    this.tempRegistry = tempRegistry;
     this.fsModule = fsModule;
 
     this.activeTask = null;
@@ -147,6 +149,8 @@ class TranscodeManager {
         ffmpegBin,
         ffprobeBin,
         probeOutput: (filePath, options) => this.runFfprobeImpl(ffprobeBin, filePath, options),
+        inputInfo: info,
+        tempRegistry: this.tempRegistry,
         input: canonicalInput,
         output,
         presetKey,

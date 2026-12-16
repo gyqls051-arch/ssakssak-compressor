@@ -355,6 +355,80 @@ test('a fast second click does not remove the next file or open duplicate extern
   assert.equal(opened.length, 3);
 });
 
+test('a fast double click on the drop area opens only one picker', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  let pickerCalls = 0;
+  let releasePicker;
+  ssak.selectFiles = () => {
+    pickerCalls++;
+    return new Promise((resolve) => { releasePicker = resolve; });
+  };
+  await boot(document, ssak);
+  const drop = document.querySelector('#drop');
+  drop.click();
+  drop.click();
+  await tick(2);
+  assert.equal(pickerCalls, 1);
+  releasePicker([]);
+  await tick(2);
+  drop.click();
+  await tick(2);
+  assert.equal(pickerCalls, 2);
+});
+
+test('the second click after a dialog closes is swallowed before it reaches the page', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  await boot(document, ssak);
+  document.querySelector('#settingsBtn').click();
+  document.querySelector('#closeSettingsBtn').click();
+
+  let prevented = false;
+  let stopped = false;
+  document.dispatch('click', {
+    detail: 2,
+    preventDefault() { prevented = true; },
+    stopImmediatePropagation() { stopped = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+
+  prevented = false;
+  stopped = false;
+  document.dispatch('click', {
+    detail: 1,
+    preventDefault() { prevented = true; },
+    stopImmediatePropagation() { stopped = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(stopped, false);
+});
+
+test('a fast second click on folder buttons does not open duplicate explorer windows', async () => {
+  const { document, ssak } = finishedSetup({
+    transcode: async () => ({ ok: true, output: 'G:\\media\\a_압축.mp4', outSize: 250, inputSize: 1000 }),
+  });
+  let revealCalls = 0;
+  let revealInputCalls = 0;
+  ssak.reveal = async () => { revealCalls++; return { ok: false, message: '결과 파일을 찾을 수 없어요.' }; };
+  ssak.revealInput = async () => { revealInputCalls++; return { ok: true }; };
+  const api = await boot(document, ssak);
+  await api.runBatch();
+  const [item] = api.getQueue();
+
+  item.refs.revealBtn.dispatch('click', { detail: 1 });
+  await tick(2);
+  item.refs.revealBtn.dispatch('click', { detail: 2 });
+  await tick(2);
+  assert.equal(revealCalls, 1);
+
+  const openInputBtn = item.refs.noteSlot.children.find((el) => el.tagName === 'BUTTON' && el.className === 'btn');
+  assert.ok(openInputBtn);
+  openInputBtn.dispatch('click', { detail: 1 });
+  openInputBtn.dispatch('click', { detail: 2 });
+  await tick(2);
+  assert.equal(revealInputCalls, 1);
+});
+
 test('screen bundles its own font, icons and licence and asks nothing from outside', () => {
   const root = path.join(__dirname, '..');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');

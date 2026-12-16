@@ -21,7 +21,13 @@ function probePayload() {
 
 test('main process cancels renderer analysis probes and trusts only proven user/app paths across restart', async () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-main-test-userdata-'));
-  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-main-test-media-'));
+  // GitHub 의 임시 폴더는 짧은 이름(RUNNER~1)이라 실제 이름으로 바꿔 쓴다.
+  const mediaDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-main-test-media-')));
+  // CI 에는 FFmpeg 가 없어 앱이 설치본의 bin 폴더를 찾는다. Node 에는 없는 값이라 빈 파일로 흉내 낸다.
+  const resourcesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-main-test-resources-'));
+  fs.mkdirSync(path.join(resourcesDir, 'bin'));
+  for (const name of ['ffmpeg.exe', 'ffprobe.exe']) fs.writeFileSync(path.join(resourcesDir, 'bin', name), '');
+  const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
   const handlers = new Map();
   const shellCalls = [];
   const shellState = { menu: undefined, appId: '' };
@@ -157,6 +163,7 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     assert.ok(winInstance, 'fake BrowserWindow was not created');
   }
 
+  Object.defineProperty(process, 'resourcesPath', { value: resourcesDir, configurable: true });
   const originalLoad = Module._load;
   const originalSpawn = childProcess.spawn;
   Module._load = function patchedLoad(request, parent, isMain) {
@@ -286,10 +293,13 @@ test('main process cancels renderer analysis probes and trusts only proven user/
   } finally {
     Module._load = originalLoad;
     childProcess.spawn = originalSpawn;
+    if (originalResourcesPath) Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
+    else delete process.resourcesPath;
     for (const proc of probeProcesses) {
       if (!proc.killed) proc.kill();
     }
     fs.rmSync(userData, { recursive: true, force: true });
     fs.rmSync(mediaDir, { recursive: true, force: true });
+    fs.rmSync(resourcesDir, { recursive: true, force: true });
   }
 });

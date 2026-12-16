@@ -14,8 +14,6 @@ const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'offcut.dev',
   'www.offcut.dev',
-  'ssakkimchi.com',
-  'www.ssakkimchi.com',
 ]);
 
 const OFFICIAL_RELEASES_PATH_PREFIX = '/gyqls051-arch/ssakssak-compressor/releases';
@@ -318,35 +316,6 @@ function isAllowedExternalUrl(rawUrl) {
   return null;
 }
 
-function sanitizePromoPayload(data) {
-  if (!data || typeof data !== 'object' || !data.banner || typeof data.banner !== 'object') {
-    return null;
-  }
-  const b = data.banner;
-  if (b.enabled === false) {
-    return { enabled: false };
-  }
-  if (b.enabled !== true) {
-    return null;
-  }
-  const safeUrl = isAllowedExternalUrl(b.url);
-  if (!safeUrl) return null;
-
-  const cleanText = (v, maxLen) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen) : '');
-  const title = cleanText(b.title, 80);
-  const desc = cleanText(b.desc, 160);
-  const button = cleanText(b.button, 30) || '보러가기';
-  if (!title || !desc) return null;
-
-  return {
-    enabled: true,
-    title,
-    desc,
-    button,
-    url: safeUrl,
-  };
-}
-
 module.exports = {
   ALLOWED_MEDIA_EXTS,
   ALLOWED_EXTERNAL_HOSTS,
@@ -359,6 +328,5 @@ module.exports = {
   validateMediaInputPath,
   validateOutputDir,
   isAllowedExternalUrl,
-  sanitizePromoPayload,
   readLimitedJson,
 };

@@ -70,15 +70,30 @@ test('M7: LICENSES/ bundles full GPL-3.0 and LGPL-3.0 texts, THIRD_PARTY_LICENSE
   assert.match(gitattrs, /resources\/bin\/LICENSE\.txt\s+-text/);
 });
 
-test('M7/Minor 2 & Minor 1: index.html removes 자매 제품 tooltip and main.js guards promo.json fetch', () => {
+test('OFFCUT banner is bundled, always static, accessible, aspect-preserving, and free of ownership wording or remote replacement', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  assert.doesNotMatch(html, /자매\s*제품/);
-  assert.match(html, /title="추천 도구 · AD"/);
+  assert.doesNotMatch(html, /자매\s*제품|형제\s*제품|우리\s*제품/);
+  assert.match(html, /title="광고 · OFFCUT STUDIO"/);
+  assert.match(html, /<img[^>]+src="assets\/banner\.png"/);
+  assert.match(html, /alt="광고: OFFCUT STUDIO/);
+  assert.match(html, /<span class="adtag adtag-overlay"[^>]*>AD<\/span>/);
+  assert.match(html, /width="1680" height="200"/);
+  assert.match(html, /aspect-ratio:\s*1680\s*\/\s*200/);
+
+  const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  assert.match(appSrc, /const DEFAULT_AD_URL = 'https:\/\/www\.offcut\.dev\/'/);
+  assert.doesNotMatch(appSrc, /utm_source|getPromo|adbar\.hidden\s*=/);
 
   const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
-  assert.match(mainSrc, /https:\/\/www\.ssakkimchi\.com\/promo\.json/);
-  assert.match(mainSrc, /redirect:\s*'error'/);
-  assert.match(mainSrc, /readLimitedJson/);
+  assert.doesNotMatch(mainSrc, /promo\.json|get-promo|PROMO_URL/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkg.build.files.includes('assets/**/*'));
+
+  const banner = fs.readFileSync(path.join(ROOT, 'assets', 'banner.png'));
+  assert.equal(banner.subarray(1, 4).toString('ascii'), 'PNG');
+  assert.equal(banner.readUInt32BE(16), 1680);
+  assert.equal(banner.readUInt32BE(20), 200);
 });
 
 test('release workflow runs tests, verifies pinned FFmpeg, and publishes versioned setup + SHA256SUMS.txt', () => {

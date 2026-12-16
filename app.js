@@ -16,24 +16,24 @@ const updateBar = $('#updateBar');
 const updateText = $('#updateText');
 const updateRetryBtn = $('#updateRetryBtn');
 const openReleaseBtn = $('#openReleaseBtn');
+const snoozeUpdateBtn = $('#snoozeUpdateBtn');
+const skipUpdateBtn = $('#skipUpdateBtn');
 const closeUpdateBar = $('#closeUpdateBar');
+const autoUpdateCheck = $('#autoUpdateCheck');
 const summaryBanner = $('#summaryBanner');
 const summaryText = $('#summaryText');
 const closeSummaryBtn = $('#closeSummaryBtn');
 const preWarn = $('#preWarn');
 const preWarnText = $('#preWarnText');
 const adbar = $('#adbar');
-const adTitle = $('#adTitle');
-const adDesc = $('#adDesc');
-const adCta = $('#adCta');
 const confirmModal = $('#confirmModal');
 const modalTitle = $('#modalTitle');
 const modalDesc = $('#modalDesc');
 const modalStayBtn = $('#modalStayBtn');
 const modalConfirmBtn = $('#modalConfirmBtn');
 
-const DEFAULT_AD_URL = 'https://www.offcut.dev/?utm_source=ssakssak_compressor&utm_medium=app_banner';
-const RELEASES_URL = 'https://github.com/gyqls051-arch/ssakssak-compressor/releases';
+const DEFAULT_AD_URL = 'https://www.offcut.dev/';
+const RELEASES_URL = 'https://github.com/gyqls051-arch/ssakssak-compressor/releases/latest';
 
 let presetsData = [];
 let queue = [];
@@ -44,8 +44,37 @@ let latestReleaseUrl = RELEASES_URL;
 let modalResolve = null;
 let lastFocusedBeforeModal = null;
 let fitReqSeq = 0;
+let updatePrefsState = { auto_check_enabled: true, snooze_until: null, skipped_version: null };
+let currentUpdateLatestVersion = '';
 
 const TERMINAL_STATES = new Set(['완료', '용량 초과', '원본보다 큼']);
+
+function serializeQueue() {
+  const now = Date.now();
+  return queue.map((q) => ({
+    path: q.path,
+    state: q.state,
+    info: q.info,
+    pct: q.pct || 0,
+    output: q.output || null,
+    outMsg: q.outMsg || '',
+    warningMsg: q.warningMsg || '',
+    errorInfo: q.errorInfo || null,
+    presetKey: q.presetKey || presetSel.value || null,
+    updatedAt: now,
+  }));
+}
+
+function persistQueue() {
+  if (typeof ssak.saveJobs !== 'function') return;
+  try {
+    void ssak.saveJobs(serializeQueue()).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function refreshAllCards() {
+  for (const item of queue) renderItem(item);
+}
 
 const fmtMB = (n) => {
   if (!Number.isFinite(n) || n <= 0) return '0 KB';
@@ -331,6 +360,11 @@ function makeCardElement(q) {
   actionBtn.className = 'btn-chip';
   actionBtn.hidden = true;
 
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'btn-chip';
+  retryBtn.hidden = true;
+
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.className = 'icon-btn';
@@ -341,10 +375,11 @@ function makeCardElement(q) {
     if (running) return;
     queue = queue.filter((item) => item !== q);
     el.remove();
+    persistQueue();
     updateControls();
   });
 
-  actions.append(badge, actionBtn, removeBtn);
+  actions.append(badge, actionBtn, retryBtn, removeBtn);
   frow.append(grow, actions);
 
   const noteSlot = document.createElement('div');
@@ -358,7 +393,7 @@ function makeCardElement(q) {
   el.append(frow, noteSlot, errSlot);
 
   q.el = el;
-  q.refs = { fname, fmeta, bar, barFill, badge, actionBtn, removeBtn, noteSlot, errSlot };
+  q.refs = { fname, fmeta, bar, barFill, badge, actionBtn, retryBtn, removeBtn, noteSlot, errSlot };
   return el;
 }
 
@@ -366,24 +401,29 @@ function renderItem(q) {
   if (!q.el) {
     list.appendChild(makeCardElement(q));
   }
-  const { fname, fmeta, bar, barFill, badge, actionBtn, removeBtn, noteSlot, errSlot } = q.refs;
+  const { fname, fmeta, bar, barFill, badge, actionBtn, retryBtn, removeBtn, noteSlot, errSlot } = q.refs;
   const fileName = q.path.split(/[\\/]/).pop() || q.path;
   fname.textContent = fileName;
   fname.title = q.path;
   bar.setAttribute('aria-label', `${fileName} 압축 진행률`);
 
   const isWarnState = q.state === '용량 초과' || q.state === '원본보다 큼';
-  q.el.className = 'card' + (q.state === '실패' ? ' state-err' : (isWarnState || (q.preFit && !q.preFit.feasible && q.state === '대기')) ? ' state-warn' : '');
+  q.el.className = 'card' + (q.state === '실패' || q.state === '중단됨' ? ' state-err' : (isWarnState || (q.preFit && !q.preFit.feasible && q.state === '대기')) ? ' state-warn' : '');
 
   // Meta text
   fmeta.textContent = '';
   if (!q.info) {
-    const sp = document.createElement('span');
-    sp.className = 'spinner';
-    sp.setAttribute('aria-hidden', 'true');
     const txt = document.createElement('span');
-    txt.textContent = '파일 정보 분석 중…';
-    fmeta.append(sp, txt);
+    if (q.restored) {
+      txt.textContent = '재시작 전 파일 — 다시 압축하면 정보를 확인해요';
+      fmeta.appendChild(txt);
+    } else {
+      const sp = document.createElement('span');
+      sp.className = 'spinner';
+      sp.setAttribute('aria-hidden', 'true');
+      txt.textContent = '파일 정보 분석 중…';
+      fmeta.append(sp, txt);
+    }
   } else if (q.info.error) {
     fmeta.textContent = '영상 정보를 읽지 못했어요';
   } else {
@@ -406,25 +446,34 @@ function renderItem(q) {
   const pct = Math.max(0, Math.min(100, q.pct || 0));
   barFill.style.width = pct + '%';
   bar.setAttribute('aria-valuenow', String(pct));
-  bar.className = 'bar' + (q.state === '완료' ? ' done' : isWarnState ? ' warn' : q.state === '실패' ? ' err' : '');
+  bar.className = 'bar' + (q.state === '완료' ? ' done' : isWarnState ? ' warn' : q.state === '실패' || q.state === '중단됨' ? ' err' : '');
 
   // Badge
   badge.textContent = q.state === '진행' ? `${pct}%` : q.state;
   badge.className = 'badge' + (
     q.state === '완료' ? ' ok' :
     isWarnState ? ' warn' :
-    q.state === '실패' || q.state === '취소' ? ' err' :
+    q.state === '실패' || q.state === '취소' || q.state === '중단됨' ? ' err' :
     q.state === '진행' || q.state === '재시도' ? ' active' : ''
   );
 
   // Action button
   actionBtn.onclick = null;
+  retryBtn.onclick = null;
+  retryBtn.hidden = true;
   if (TERMINAL_STATES.has(q.state) && q.output) {
     actionBtn.textContent = '폴더에서 보기';
     actionBtn.hidden = false;
     actionBtn.disabled = false;
-    actionBtn.onclick = () => ssak.reveal(q.output);
-  } else if ((q.state === '실패' || q.state === '취소') && !running) {
+    actionBtn.onclick = () => { void handleRevealOutput(q); };
+    if (!running) {
+      retryBtn.textContent = '다시 압축';
+      retryBtn.title = '현재 선택한 프리셋으로 이 파일을 다시 압축';
+      retryBtn.hidden = false;
+      retryBtn.disabled = false;
+      retryBtn.onclick = () => { void retryTerminalItem(q); };
+    }
+  } else if ((q.state === '실패' || q.state === '취소' || q.state === '중단됨') && !running) {
     actionBtn.textContent = '다시 시도';
     actionBtn.hidden = false;
     actionBtn.disabled = false;
@@ -436,9 +485,21 @@ function renderItem(q) {
   removeBtn.hidden = running;
 
   // Target-fit / post-conversion warning / already-under-target info note
-  if (isWarnState && q.warningMsg) {
+  const stateNotes = [];
+  if (isWarnState && q.warningMsg) stateNotes.push(q.warningMsg);
+  if (TERMINAL_STATES.has(q.state) && q.outputAccessMsg) stateNotes.push(q.outputAccessMsg);
+  if (stateNotes.length) {
     noteSlot.className = 'card-note warn';
-    noteSlot.textContent = q.warningMsg;
+    noteSlot.textContent = stateNotes.join('\n');
+    if (TERMINAL_STATES.has(q.state) && q.outputAccessMsg) {
+      const openInputBtn = document.createElement('button');
+      openInputBtn.type = 'button';
+      openInputBtn.className = 'btn-chip note-action';
+      openInputBtn.textContent = '원본 폴더 열기';
+      openInputBtn.addEventListener('click', () => { void handleRevealInput(q); });
+      noteSlot.appendChild(document.createElement('br'));
+      noteSlot.appendChild(openInputBtn);
+    }
     noteSlot.hidden = false;
   } else if (q.state === '대기' && q.preFit && q.preFit.warning) {
     noteSlot.className = 'card-note warn';
@@ -482,6 +543,47 @@ function renderItem(q) {
   }
 }
 
+
+async function handleRevealInput(q) {
+  if (typeof ssak.revealInput !== 'function') return;
+  const res = await ssak.revealInput(q.path);
+  if (!res?.ok) {
+    showSummary(res?.message || '원본 파일도 찾을 수 없어요. 파일 위치를 확인한 뒤 목록에서 정리해 주세요.', 'warn');
+  }
+}
+
+async function handleRevealOutput(q) {
+  if (!q.output) return;
+  q.outputAccessMsg = '';
+  renderItem(q);
+  try {
+    const res = await ssak.reveal(q.output);
+    if (res?.ok) return;
+    q.outputAccessMsg = res?.message || '결과 파일을 찾을 수 없어요. 이동하거나 삭제했는지 확인해 주세요.';
+  } catch {
+    q.outputAccessMsg = '결과 파일에 접근하지 못했어요. 폴더 권한이나 외장 드라이브 연결을 확인해 주세요.';
+  }
+  renderItem(q);
+}
+
+async function retryTerminalItem(q) {
+  if (running || !TERMINAL_STATES.has(q.state)) return;
+  q.state = '대기';
+  q.pct = 0;
+  q.stageMsg = '';
+  q.outMsg = '';
+  q.warningMsg = '';
+  q.errorInfo = null;
+  q.output = null;
+  q.outputAccessMsg = '';
+  if (q.info && !q.info.error) {
+    q.preFit = await computeFitForItem(getSelectedPreset(), q.info);
+  }
+  renderItem(q);
+  persistQueue();
+  await runBatch([q]);
+}
+
 async function probeItem(q) {
   q.probing = true;
   q.info = null;
@@ -494,7 +596,9 @@ async function probeItem(q) {
     q.info = info;
     q.errorInfo = null;
     q.preFit = await computeFitForItem(getSelectedPreset(), info);
+    q.restored = false;
     renderItem(q);
+    persistQueue();
     void updatePreWarnings();
     return true;
   } catch (err) {
@@ -502,6 +606,7 @@ async function probeItem(q) {
     q.state = '실패';
     q.errorInfo = formatErrorDetails(err?.message || err, true, err?.code || '', q.path);
     renderItem(q);
+    persistQueue();
     updateControls();
     return false;
   } finally {
@@ -525,12 +630,13 @@ function addFiles(paths) {
   const added = [];
   for (const p of paths) {
     if (!p || queue.some((q) => q.path === p)) continue;
-    const item = { path: p, state: '대기', info: null, pct: 0, output: null, outMsg: '', warningMsg: '', errorInfo: null, preFit: null };
+    const item = { path: p, state: '대기', info: null, pct: 0, output: null, outMsg: '', warningMsg: '', errorInfo: null, preFit: null, outputAccessMsg: '', restored: false, presetKey: presetSel.value || null };
     queue.push(item);
     added.push(item);
     renderItem(item);
   }
   updateControls();
+  if (added.length) persistQueue();
 
   for (const q of added) {
     if (!q.probing) {
@@ -559,13 +665,25 @@ async function runBatch(targets) {
 
   for (const q of listToRun) {
     curQ = q;
+    if (!q.info || q.info.error) {
+      const probed = await probeItem(q);
+      if (!probed) {
+        failedCount++;
+        continue;
+      }
+    }
+
     q.state = '진행';
+    q.presetKey = presetSel.value;
     q.pct = 0;
     q.stageMsg = '';
     q.outMsg = '';
     q.warningMsg = '';
     q.errorInfo = null;
+    q.output = null;
+    q.outputAccessMsg = '';
     renderItem(q);
+    persistQueue();
 
     try {
       const r = await ssak.transcode({ input: q.path, presetKey: presetSel.value });
@@ -627,13 +745,16 @@ async function runBatch(targets) {
       }
     }
     renderItem(q);
+    persistQueue();
     if (cancelled) break;
   }
 
   curQ = null;
   running = false;
   if (ssak.setBatchRunning) void ssak.setBatchRunning(false);
+  refreshAllCards();
   updateControls();
+  persistQueue();
 
   if (cancelled) {
     showSummary('압축 작업을 중단하고 임시 파일을 정리했어요.', 'warn');
@@ -653,68 +774,113 @@ async function runBatch(targets) {
   }
 }
 
+function applyUpdatePrefs(prefs) {
+  if (!prefs || typeof prefs !== 'object') return;
+  updatePrefsState = {
+    auto_check_enabled: prefs.auto_check_enabled !== false,
+    snooze_until: typeof prefs.snooze_until === 'number' ? prefs.snooze_until : null,
+    skipped_version: typeof prefs.skipped_version === 'string' ? prefs.skipped_version : null,
+  };
+  if (autoUpdateCheck) autoUpdateCheck.checked = updatePrefsState.auto_check_enabled;
+}
+
+function hideUpdateDecisionButtons() {
+  snoozeUpdateBtn.hidden = true;
+  skipUpdateBtn.hidden = true;
+}
+
+function displayUpdateResult(res) {
+  if (!res) return;
+  if (res.prefs) applyUpdatePrefs(res.prefs);
+  latestReleaseUrl = res.releaseUrl || RELEASES_URL;
+  currentUpdateLatestVersion = res.latestVersion || res.latest || '';
+  const kind = res.kind || (res.status === 'update-available' ? 'new_version' : res.status === 'up-to-date' ? 'uptodate' : 'error');
+  const isUrgent = kind === 'force_update' || kind === 'killswitch' || (kind === 'manual_update' && Boolean(res.required));
+  const isNewVersion = kind === 'new_version' || kind === 'manual_update' || isUrgent;
+  const isError = kind === 'error' || res.status === 'offline';
+
+  updateBar.className = 'notice-bar ' + (isNewVersion || isError ? 'warn' : kind === 'uptodate' ? 'ok' : '');
+  updateText.textContent = res.notice || res.message || '업데이트 정보를 확인할 수 없습니다.';
+  updateRetryBtn.hidden = !isError;
+  openReleaseBtn.hidden = !latestReleaseUrl;
+  hideUpdateDecisionButtons();
+  if ((kind === 'new_version' || kind === 'manual_update') && currentUpdateLatestVersion && !res.required) {
+    snoozeUpdateBtn.hidden = false;
+    skipUpdateBtn.hidden = false;
+  }
+  updateBar.hidden = false;
+}
+
 async function handleCheckUpdate() {
   if (!ssak.checkUpdate) return;
   updateBtn.disabled = true;
+  updateRetryBtn.disabled = true;
   updateBar.className = 'notice-bar';
   updateText.textContent = '새 버전을 확인하는 중…';
   updateRetryBtn.hidden = true;
   openReleaseBtn.hidden = true;
+  hideUpdateDecisionButtons();
   updateBar.hidden = false;
 
   try {
-    const res = await ssak.checkUpdate();
-    latestReleaseUrl = res.releaseUrl || RELEASES_URL;
-    if (res.status === 'update-available') {
-      updateBar.className = 'notice-bar warn';
-      updateText.textContent = res.message;
-      openReleaseBtn.hidden = false;
-      updateRetryBtn.hidden = true;
-    } else if (res.status === 'up-to-date') {
-      updateBar.className = 'notice-bar ok';
-      updateText.textContent = res.message;
-      openReleaseBtn.hidden = true;
-      updateRetryBtn.hidden = true;
-    } else {
-      updateBar.className = 'notice-bar warn';
-      updateText.textContent = res.message || '업데이트를 확인하지 못했어요. 릴리스 페이지에서 직접 확인해 주세요.';
-      updateRetryBtn.hidden = false;
-      openReleaseBtn.hidden = false;
-    }
+    const res = await ssak.checkUpdate({ manual: true });
+    displayUpdateResult(res);
   } catch {
     updateBar.className = 'notice-bar warn';
     updateText.textContent = '업데이트 확인 중 문제가 생겼어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
     updateRetryBtn.hidden = false;
     openReleaseBtn.hidden = false;
+    hideUpdateDecisionButtons();
   } finally {
     updateBtn.disabled = false;
+    updateRetryBtn.disabled = false;
   }
 }
 
-async function loadPromo() {
-  if (!ssak.getPromo) return;
-  try {
-    const res = await ssak.getPromo();
-    if (!res || !res.ok || !res.promo) return;
-    if (res.promo.enabled === false) {
-      adbar.hidden = true;
-      return;
-    }
-    adTitle.textContent = res.promo.title;
-    adDesc.textContent = res.promo.desc;
-    adCta.textContent = res.promo.button || '보러가기';
-    adUrl = res.promo.url || DEFAULT_AD_URL;
-    adbar.title = '추천 도구 · AD';
-    adbar.setAttribute('aria-label', `${res.promo.title} — ${res.promo.desc} (외부 링크)`);
-  } catch {
-    // 오프라인/오류 시 기본 정적 OFFCUT 배너 유지
+function restorePersistedJobs(items) {
+  if (!Array.isArray(items) || !items.length) return;
+  for (const raw of items) {
+    if (!raw || typeof raw.path !== 'string' || !raw.path) continue;
+    if (queue.some((q) => q.path === raw.path)) continue;
+    const item = {
+      path: raw.path,
+      state: raw.state || '대기',
+      info: raw.info || null,
+      pct: raw.pct || 0,
+      output: raw.output || null,
+      outMsg: raw.outMsg || '',
+      warningMsg: raw.warningMsg || '',
+      errorInfo: raw.errorInfo || null,
+      preFit: null,
+      outputAccessMsg: '',
+      restored: true,
+      presetKey: raw.presetKey || null,
+      probing: false,
+    };
+    queue.push(item);
+    renderItem(item);
   }
 }
 
 async function init() {
   try {
-    const { presets, encoder, encoderDetecting, ready, appVersion } = await ssak.presets();
+    const { presets, encoder, encoderDetecting, ready, appVersion, settings, persistedJobs, updatePrefs } = await ssak.presets();
     if (appVersion) verPill.textContent = 'v' + appVersion;
+    applyUpdatePrefs(updatePrefs);
+
+    presetsData = ready ? (presets || []) : [];
+    presetSel.textContent = '';
+    for (const p of presetsData) {
+      const o = document.createElement('option');
+      o.value = p.key;
+      o.textContent = `${p.label} — ${p.description}`;
+      presetSel.appendChild(o);
+    }
+    if (settings?.presetKey && presetsData.some((preset) => preset.key === settings.presetKey)) {
+      presetSel.value = settings.presetKey;
+    }
+
+    restorePersistedJobs(persistedJobs);
 
     if (!ready) {
       encInfo.textContent = 'ffmpeg/ffprobe 바이너리를 찾을 수 없어요 — 설치 파일을 다시 확인해 주세요';
@@ -723,19 +889,10 @@ async function init() {
       return;
     }
 
-    presetsData = presets || [];
-    presetSel.textContent = '';
-    for (const p of presetsData) {
-      const o = document.createElement('option');
-      o.value = p.key;
-      o.textContent = `${p.label} — ${p.description}`;
-      presetSel.appendChild(o);
-    }
     encInfo.textContent = encoder
       ? '인코더: ' + encoder
       : (encoderDetecting ? '인코더: 탐지 중…' : '인코더: 자동');
     updateControls();
-    void loadPromo();
   } catch (err) {
     encInfo.textContent = '앱 초기화에 실패했어요 — 설치 경로 또는 실행 권한을 확인해 주세요';
     encInfo.className = 'enc-info err';
@@ -781,7 +938,15 @@ drop.addEventListener('drop', (e) => {
   addFiles(fs);
 });
 
+function saveSelectedPreset() {
+  if (typeof ssak.saveSettings !== 'function') return;
+  try {
+    void ssak.saveSettings({ presetKey: presetSel.value }).catch(() => {});
+  } catch {}
+}
+
 presetSel.addEventListener('change', () => {
+  saveSelectedPreset();
   void updatePreWarnings();
 });
 
@@ -807,12 +972,58 @@ clearBtn.addEventListener('click', () => {
   queue = [];
   list.textContent = '';
   summaryBanner.hidden = true;
+  persistQueue();
   updateControls();
 });
 
 updateBtn.addEventListener('click', () => { void handleCheckUpdate(); });
 updateRetryBtn.addEventListener('click', () => { void handleCheckUpdate(); });
 openReleaseBtn.addEventListener('click', () => { ssak.openExternal(latestReleaseUrl); });
+
+if (autoUpdateCheck) {
+  autoUpdateCheck.addEventListener('change', async () => {
+    const wanted = autoUpdateCheck.checked;
+    autoUpdateCheck.disabled = true;
+    try {
+      const prefs = await ssak.setUpdateAutoCheck(wanted);
+      applyUpdatePrefs(prefs);
+    } catch {
+      autoUpdateCheck.checked = !wanted;
+      showSummary('업데이트 확인 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.', 'warn');
+    } finally {
+      autoUpdateCheck.disabled = false;
+    }
+  });
+}
+
+snoozeUpdateBtn.addEventListener('click', async () => {
+  try {
+    const prefs = await ssak.snoozeUpdateAlerts();
+    applyUpdatePrefs(prefs);
+    updateBar.hidden = true;
+    showSummary('일반 업데이트 알림을 7일 동안 보지 않습니다. 수동 확인은 언제든 가능해요.', 'ok');
+  } catch {
+    showSummary('알림 보류 설정을 저장하지 못했어요.', 'warn');
+  }
+});
+
+skipUpdateBtn.addEventListener('click', async () => {
+  if (!currentUpdateLatestVersion) return;
+  try {
+    const prefs = await ssak.skipUpdateVersion(currentUpdateLatestVersion);
+    applyUpdatePrefs(prefs);
+    updateBar.hidden = true;
+    showSummary(`이 버전(v${currentUpdateLatestVersion})의 일반 업데이트 알림을 건너뜁니다. 더 새 버전이 나오면 다시 알려드려요.`, 'ok');
+  } catch {
+    showSummary('버전 건너뛰기 설정을 저장하지 못했어요.', 'warn');
+  }
+});
+
+if (typeof ssak.onUpdateCheckResult === 'function') {
+  ssak.onUpdateCheckResult((res) => {
+    if (res?.show) displayUpdateResult(res);
+  });
+}
 
 function openAd() {
   ssak.openExternal(adUrl);
@@ -828,9 +1039,11 @@ adbar.addEventListener('keydown', (e) => {
 ssak.onProgress((p) => {
   if (!curQ) return;
   if (p.stage === 'retry') {
+    const stateChanged = curQ.state !== '재시도';
     curQ.state = '재시도';
     curQ.stageMsg = p.message || '목표 용량 초과로 비트레이트를 낮춰 재시도 중…';
     curQ.pct = Math.round((p.ratio || 0) * 100);
+    if (stateChanged) persistQueue();
   } else {
     curQ.pct = Math.round((p.ratio || 0) * 100);
   }

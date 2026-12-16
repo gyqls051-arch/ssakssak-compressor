@@ -1,8 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, session } = require('electron');
-let autoUpdater = null;
-try { ({ autoUpdater } = require('electron-updater')); } catch { /* dev env without dep */ }
+const { app, BrowserWindow, ipcMain, dialog, shell, session, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -13,20 +11,33 @@ const {
 } = require('./transcode');
 const { runFfprobe } = require('./ffprobe');
 const { TranscodeManager, extractProbeMetrics } = require('./job-manager');
-const { startUpdates, checkLatestRelease } = require('./update-policy');
+const { checkLatestRelease } = require('./update-policy');
 const {
   assertTrustedSender,
   isSameAppUrl,
   validateMediaInputPath,
   isAllowedExternalUrl,
-  sanitizePromoPayload,
   normalizePathKey,
-  readLimitedJson,
 } = require('./security');
+const {
+  readJsonFile,
+  writeJsonFileAtomic,
+  sanitizeSettings,
+  sanitizeWindowBounds,
+  sanitizeJobsForSave,
+  normalizeJobsFile,
+} = require('./store');
+const {
+  loadAlertPrefs,
+  setAutoCheckEnabled,
+  snoozeUpdateAlerts,
+  skipUpdateVersion,
+  shouldAutoCheck,
+  shouldShowUpdateAlert,
+  formatUpdateNotice,
+} = require('./update-alerts');
 
 const APP_REPO = 'ssakssak-compressor';
-const PROMO_URL = 'https://www.ssakkimchi.com/promo.json';
-const MAX_PROMO_RESPONSE_BYTES = 64 * 1024;
 
 function resolveBinary(name) {
   const local = path.join(__dirname, '..', 'resources', 'bin', name);
@@ -52,7 +63,6 @@ let ffmpegBin = null;
 let ffprobeBin = null;
 let encoder = null;
 let encoderPromise = null;
-let autoUpdateEnabled = false;
 
 const approvedOutputDirs = new Set();
 const producedOutputs = new Set();
@@ -67,6 +77,135 @@ const jobManager = new TranscodeManager({
   approvedOutputDirs,
   producedOutputs,
 });
+
+
+function settingsFilePath() {
+  return path.join(app.getPath('userData'), 'compressor-settings.json');
+}
+
+function jobsFilePath() {
+  return path.join(app.getPath('userData'), 'compressor-jobs.json');
+}
+
+function updatePrefsFilePath() {
+  return path.join(app.getPath('userData'), 'update-alert-prefs.json');
+}
+
+function readSettings() {
+  return sanitizeSettings(readJsonFile(settingsFilePath(), { fallback: null }));
+}
+
+function writeSettings(settings) {
+  const normalized = sanitizeSettings(settings);
+  writeJsonFileAtomic(settingsFilePath(), normalized);
+  return normalized;
+}
+
+function patchSettings(patch) {
+  return writeSettings({ ...readSettings(), ...(patch || {}) });
+}
+
+function displayWorkAreas() {
+  try {
+    return screen.getAllDisplays().map((d) => d.workArea);
+  } catch {
+    return [];
+  }
+}
+
+function restorableWindowBounds() {
+  return sanitizeWindowBounds(readSettings().windowBounds, displayWorkAreas());
+}
+
+let windowBoundsTimer = null;
+function saveWindowBoundsNow() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const bounds = sanitizeWindowBounds(win.getNormalBounds());
+    if (!bounds) return;
+    patchSettings({ windowBounds: bounds });
+  } catch (err) {
+    console.warn('[settings] failed to save window bounds:', err?.message || err);
+  }
+}
+
+function scheduleWindowBoundsSave() {
+  if (windowBoundsTimer) clearTimeout(windowBoundsTimer);
+  windowBoundsTimer = setTimeout(() => {
+    windowBoundsTimer = null;
+    saveWindowBoundsNow();
+  }, 350);
+  if (windowBoundsTimer.unref) windowBoundsTimer.unref();
+}
+
+function isPlausibleOutputForInput(inputPath, outputPath) {
+  if (typeof inputPath !== 'string' || typeof outputPath !== 'string' || !inputPath.trim() || !outputPath.trim()) return false;
+  const ext = path.extname(outputPath).toLowerCase();
+  if (ext !== '.mp4' && ext !== '.mp3') return false;
+  if (!path.basename(outputPath).includes('_압축')) return false;
+  const inputDir = normalizePathKey(path.dirname(path.resolve(inputPath)));
+  const outputDir = normalizePathKey(path.dirname(path.resolve(outputPath)));
+  return inputDir === outputDir;
+}
+
+function rememberProducedOutput(outputPath, inputPath = null) {
+  if (typeof outputPath !== 'string' || !outputPath.trim() || outputPath.includes('\0')) return false;
+  if (inputPath && !isPlausibleOutputForInput(inputPath, outputPath)) return false;
+  try {
+    producedOutputs.add(normalizePathKey(path.resolve(outputPath)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readPersistedJobs() {
+  const raw = readJsonFile(jobsFilePath(), { fallback: null });
+  const normalized = normalizeJobsFile(raw);
+  for (const item of normalized.items) {
+    if (item.output) rememberProducedOutput(item.output, item.path);
+  }
+  return normalized.items;
+}
+
+function persistJobs(items) {
+  const payload = { version: 1, items: sanitizeJobsForSave(items) };
+  writeJsonFileAtomic(jobsFilePath(), payload);
+}
+
+async function performUpdateCheck({ manual = false } = {}) {
+  const prefs = loadAlertPrefs(updatePrefsFilePath());
+  if (!manual && !shouldAutoCheck(prefs)) {
+    return {
+      status: 'skipped',
+      kind: 'skipped',
+      show: false,
+      manual,
+      prefs,
+      message: '시작 시 자동 업데이트 확인이 꺼져 있습니다.',
+    };
+  }
+
+  const result = await checkLatestRelease({
+    currentVersion: app.getVersion(),
+    repo: APP_REPO,
+    autoUpdateEnabled: false,
+  });
+  const show = shouldShowUpdateAlert(result, prefs, { manual });
+  const notice = formatUpdateNotice(app.getVersion(), result, { prefs: manual ? prefs : null });
+  return { ...result, show, notice, prefs, manual };
+}
+
+async function runStartupUpdateCheck() {
+  try {
+    const result = await performUpdateCheck({ manual: false });
+    if (result.show && win && !win.isDestroyed()) {
+      win.webContents.send('update-check-result', result);
+    }
+  } catch (err) {
+    console.warn('[update] startup check failed:', err?.message || err);
+  }
+}
 
 function handleTrusted(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
@@ -85,12 +224,14 @@ function createWindow() {
   } catch { /* fallback to resolved */ }
   allowedAppUrl = pathToFileURL(canonicalIndex).href;
 
+  const restoredBounds = restorableWindowBounds();
   win = new BrowserWindow({
     icon: app.isPackaged
       ? path.join(process.resourcesPath, 'brand', 'app.ico')
       : path.join(__dirname, '..', 'resources', 'brand', 'app.ico'),
-    width: 800,
-    height: 700,
+    width: restoredBounds?.width || 800,
+    height: restoredBounds?.height || 700,
+    ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
     minWidth: 640,
     minHeight: 540,
     autoHideMenuBar: true,
@@ -117,7 +258,15 @@ function createWindow() {
     }
   });
 
+  win.webContents.once('did-finish-load', () => {
+    void runStartupUpdateCheck();
+  });
+
+  win.on('resize', scheduleWindowBoundsSave);
+  win.on('move', scheduleWindowBoundsSave);
+
   win.on('close', (event) => {
+    saveWindowBoundsNow();
     const active = jobManager.isBusy() || batchRunning;
     if (!active) return;
 
@@ -198,8 +347,6 @@ if (gotSingleInstanceLock) {
         });
     }
 
-    autoUpdateEnabled = await startUpdates({ app, updater: autoUpdater, repo: APP_REPO }).catch(() => false);
-
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -239,7 +386,10 @@ handleTrusted('presets', () => ({
   encoderDetecting: Boolean(ffmpegBin && !encoder),
   ready: !!(ffmpegBin && ffprobeBin),
   appVersion: app.getVersion(),
-  autoUpdateEnabled,
+  autoUpdateEnabled: false,
+  settings: readSettings(),
+  persistedJobs: readPersistedJobs(),
+  updatePrefs: loadAlertPrefs(updatePrefsFilePath()),
 }));
 
 handleTrusted('select-files', async () => {
@@ -309,11 +459,62 @@ handleTrusted('set-batch-running', (_e, active) => {
   batchRunning = Boolean(active);
 });
 
+handleTrusted('save-jobs', (_e, items) => {
+  if (!Array.isArray(items)) return { ok: false, reason: 'invalid' };
+  try {
+    persistJobs(items);
+    return { ok: true };
+  } catch (err) {
+    console.warn('[jobs] failed to persist queue:', err?.message || err);
+    return { ok: false, reason: 'write_failed' };
+  }
+});
+
+handleTrusted('save-settings', (_e, payload) => {
+  if (!payload || typeof payload !== 'object') return { ok: false, reason: 'invalid' };
+  const patch = {};
+  if (typeof payload.presetKey === 'string') {
+    patch.presetKey = listPresets().some((preset) => preset.key === payload.presetKey) ? payload.presetKey : null;
+  }
+  try {
+    return { ok: true, settings: patchSettings(patch) };
+  } catch (err) {
+    return { ok: false, reason: 'write_failed', message: err?.message || String(err) };
+  }
+});
+
 handleTrusted('reveal', (_e, p) => {
-  if (typeof p !== 'string' || !p.trim()) return;
-  const key = normalizePathKey(p);
-  if (!producedOutputs.has(key)) return;
-  if (fs.existsSync(p)) shell.showItemInFolder(p);
+  if (typeof p !== 'string' || !p.trim()) {
+    return { ok: false, reason: 'invalid', message: '결과 파일 경로가 올바르지 않아요.' };
+  }
+  const resolved = path.resolve(p);
+  const key = normalizePathKey(resolved);
+  if (!producedOutputs.has(key)) {
+    return { ok: false, reason: 'not-produced', message: '앱에서 만든 결과 파일만 폴더에서 열 수 있어요.' };
+  }
+  try {
+    const st = fs.statSync(resolved);
+    if (!st.isFile()) {
+      return { ok: false, reason: 'missing', message: '결과 파일을 찾을 수 없어요. 이동하거나 삭제했는지 확인해 주세요.' };
+    }
+    shell.showItemInFolder(resolved);
+    return { ok: true };
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+      return { ok: false, reason: 'missing', message: '결과 파일을 찾을 수 없어요. 이동하거나 삭제했는지 확인해 주세요.' };
+    }
+    return { ok: false, reason: 'access', message: '결과 파일에 접근하지 못했어요. 폴더 권한이나 외장 드라이브 연결을 확인해 주세요.' };
+  }
+});
+
+handleTrusted('reveal-input', (_e, p) => {
+  try {
+    const canonical = validateMediaInputPath(p);
+    shell.showItemInFolder(canonical);
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'missing-input', message: '원본 파일도 찾을 수 없어요. 파일 위치를 확인한 뒤 목록에서 정리해 주세요.' };
+  }
 });
 
 handleTrusted('open-external', (_e, url) => {
@@ -321,33 +522,22 @@ handleTrusted('open-external', (_e, url) => {
   if (safeUrl) shell.openExternal(safeUrl);
 });
 
-handleTrusted('check-update', async () => {
-  return await checkLatestRelease({
-    currentVersion: app.getVersion(),
-    repo: APP_REPO,
-    autoUpdateEnabled,
-  });
+handleTrusted('check-update', async (_e, payload) => {
+  return await performUpdateCheck({ manual: Boolean(payload?.manual) });
 });
 
-handleTrusted('get-promo', async () => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  if (timer.unref) timer.unref();
-  try {
-    const res = await fetch(PROMO_URL, {
-      redirect: 'error',
-      headers: { Accept: 'application/json', 'User-Agent': `ssakssak-compressor/${app.getVersion()}` },
-      signal: controller.signal,
-    });
-    if (!res.ok) return { ok: false };
-    if (res.url && !isAllowedExternalUrl(res.url)) return { ok: false };
-    const data = await readLimitedJson(res, MAX_PROMO_RESPONSE_BYTES);
-    const promo = sanitizePromoPayload(data);
-    if (!promo) return { ok: false };
-    return { ok: true, promo };
-  } catch {
-    return { ok: false };
-  } finally {
-    clearTimeout(timer);
-  }
+handleTrusted('get-update-prefs', () => {
+  return loadAlertPrefs(updatePrefsFilePath());
+});
+
+handleTrusted('set-update-auto-check', (_e, enabled) => {
+  return setAutoCheckEnabled(updatePrefsFilePath(), Boolean(enabled));
+});
+
+handleTrusted('snooze-update-alerts', () => {
+  return snoozeUpdateAlerts(updatePrefsFilePath());
+});
+
+handleTrusted('skip-update-version', (_e, version) => {
+  return skipUpdateVersion(updatePrefsFilePath(), version);
 });

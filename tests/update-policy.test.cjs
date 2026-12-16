@@ -2,46 +2,26 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  startUpdates,
-  trustedConfig,
   parseSemver,
   compareSemver,
+  decideUpdate,
   checkLatestRelease,
 } = require(path.join(__dirname, '..', 'electron', 'update-policy.js'));
 
-test('refuses unsigned config and handles rejected network checks', async () => {
-  let checks = 0;
-  const updater = {
-    on() {},
-    checkForUpdatesAndNotify() {
-      checks++;
-      return Promise.reject(new Error('offline'));
-    },
-  };
-  const base = {
-    app: { isPackaged: true, once() {} },
-    updater,
-    platform: 'win32',
-    repo: 'test',
-    log() {},
-    schedule: () => ({ unref() {} }),
-  };
+function jsonResponse(payload, extra = {}) {
+  return { ok: true, status: 200, json: async () => payload, ...extra };
+}
 
-  for (const text of ['', 'publisherName: null', 'publisherName: ""', 'publisherName: []', 'publisherName: TODO', 'publisherName: ["any"]']) {
-    assert.equal(await startUpdates({ ...base, readConfig: () => text }), false);
-  }
-  assert.equal(checks, 0);
-
-  const config = 'provider: github\nowner: gyqls051-arch\nrepo: test\npublisherName:\n  - Trusted Company\n';
-  assert.equal(trustedConfig(config, 'test'), true);
-  assert.equal(await startUpdates({ ...base, readConfig: () => config }), true);
-  assert.equal(checks, 1);
-  assert.equal(updater.autoDownload, true);
-  assert.equal(updater.allowDowngrade, false);
-  assert.equal(await startUpdates({ ...base, readConfig: () => config.replace('gyqls051-arch', 'other') }), false);
+test('notification-only update policy exposes no automatic installer entry point', () => {
+  const policy = require(path.join(__dirname, '..', 'electron', 'update-policy.js'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  assert.equal(policy.startUpdates, undefined);
+  assert.equal(policy.trustedConfig, undefined);
+  assert.equal(pkg.dependencies?.['electron-updater'], undefined);
 });
 
 test('parseSemver and compareSemver handle stable versions and reject invalid tags', () => {
@@ -53,50 +33,115 @@ test('parseSemver and compareSemver handle stable versions and reject invalid ta
   assert.equal(compareSemver('1.0.2', '1.0.3'), -1);
 });
 
-test('checkLatestRelease detects newer release, up-to-date, and offline fallback', async () => {
+test('checkLatestRelease reads the shared version.json contract without redirects or automatic install', async () => {
+  const calls = [];
   const newer = await checkLatestRelease({
     currentVersion: '1.0.3',
     repo: 'ssakssak-compressor',
-    autoUpdateEnabled: false,
-    fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: 'v1.1.0' }) }),
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      return jsonResponse({
+        latest_version: '1.1.0',
+        release_notes: '업데이트 알림 개선\n목록 복원 수정',
+        sha256: 'a'.repeat(64),
+      });
+    },
   });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://raw.githubusercontent.com/gyqls051-arch/ssakssak-compressor/main/version.json');
+  assert.equal(calls[0].options.redirect, 'manual');
   assert.equal(newer.status, 'update-available');
+  assert.equal(newer.kind, 'new_version');
   assert.equal(newer.latestVersion, '1.1.0');
-  assert.equal(newer.releaseUrl, 'https://github.com/gyqls051-arch/ssakssak-compressor/releases');
+  assert.equal(newer.releaseTag, 'v1.1.0');
+  assert.equal(newer.sha256, 'a'.repeat(64));
+  assert.match(newer.releaseNotes, /업데이트 알림 개선/);
+  assert.equal(newer.releaseUrl, 'https://github.com/gyqls051-arch/ssakssak-compressor/releases/latest');
+  assert.equal(newer.autoUpdateEnabled, false);
+  assert.doesNotMatch(newer.message, /자동으로 설치/);
+});
 
-  const same = await checkLatestRelease({
-    currentVersion: '1.0.3',
-    repo: 'ssakssak-compressor',
-    autoUpdateEnabled: false,
-    fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: 'v1.0.3' }) }),
+test('version metadata decision handles up-to-date, force update, and killswitch', () => {
+  const same = decideUpdate('1.0.3', { latest_version: '1.0.3' });
+  assert.equal(same.kind, 'uptodate');
+  assert.equal(same.releaseTag, 'v1.0.3');
+
+  const forced = decideUpdate('1.0.3', { latest_version: '1.1.0', min_supported_version: '1.1.0' });
+  assert.equal(forced.kind, 'force_update');
+  assert.equal(forced.required, true);
+  assert.match(forced.message, /지원이 종료/);
+
+  const forcedShortMin = decideUpdate('1.0.3', { latest_version: '1.1.0', min_supported_version: '1.1' });
+  assert.equal(forcedShortMin.kind, 'force_update');
+  assert.equal(forcedShortMin.required, true);
+
+  const kill = decideUpdate('1.0.3', {
+    latest_version: '1.0.3',
+    killswitch: true,
+    killswitch_message: '치명적 문제로 사용을 중지해 주세요.',
   });
-  assert.equal(same.status, 'up-to-date');
+  assert.equal(kill.kind, 'killswitch');
+  assert.match(kill.message, /치명적 문제/);
+});
 
+test('tag and hash mismatches become manual-update guidance rather than trusted metadata', () => {
+  const badTag = decideUpdate('1.0.3', { latest_version: '1.1.0', release_tag: 'review-build' });
+  assert.equal(badTag.kind, 'manual_update');
+  assert.equal(badTag.reason, 'tag_mismatch');
+  assert.equal(badTag.releaseTag, '');
+  assert.match(badTag.message, /직접 받아/);
+
+  const badHash = decideUpdate('1.0.3', { latest_version: '1.1.0', sha256: 'not-a-sha' });
+  assert.equal(badHash.kind, 'manual_update');
+  assert.equal(badHash.reason, 'hash_mismatch');
+  assert.equal(badHash.sha256, '');
+});
+
+test('checkLatestRelease handles offline, invalid metadata, redirects, and oversized responses safely', async () => {
   const offline = await checkLatestRelease({
     currentVersion: '1.0.3',
-    repo: 'ssakssak-compressor',
-    autoUpdateEnabled: false,
     fetchImpl: async () => { throw new Error('ENOTFOUND'); },
   });
   assert.equal(offline.status, 'offline');
-  assert.match(offline.message, /인터넷|릴리스/);
+  assert.equal(offline.kind, 'error');
+  assert.match(offline.message, /인터넷|업데이트 서버/);
 
   const httpFail = await checkLatestRelease({
     currentVersion: '1.0.3',
-    repo: 'ssakssak-compressor',
-    autoUpdateEnabled: false,
     fetchImpl: async () => ({ ok: false, status: 503 }),
   });
   assert.equal(httpFail.status, 'offline');
+  assert.equal(httpFail.kind, 'error');
+
+  const redirect = await checkLatestRelease({
+    currentVersion: '1.0.3',
+    fetchImpl: async () => ({ ok: false, status: 302 }),
+  });
+  assert.equal(redirect.status, 'offline');
+
+  const invalid = decideUpdate('1.0.3', null);
+  assert.equal(invalid.reason, 'invalid_metadata');
 
   const oversized = await checkLatestRelease({
     currentVersion: '1.0.3',
-    repo: 'ssakssak-compressor',
-    autoUpdateEnabled: false,
     fetchImpl: async () => ({
       ok: true,
-      text: async () => JSON.stringify({ tag_name: 'v1.2.0', pad: 'x'.repeat(300 * 1024) }),
+      status: 200,
+      text: async () => JSON.stringify({ latest_version: '1.2.0', pad: 'x'.repeat(11 * 1024) }),
     }),
   });
   assert.equal(oversized.status, 'offline');
+});
+
+test('repository carries shared version.json metadata matching the package version', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const meta = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'version.json'), 'utf8'));
+  assert.equal(meta.latest_version, pkg.version);
+  assert.equal(typeof meta.release_notes, 'string');
+  if (Object.prototype.hasOwnProperty.call(meta, 'sha256')) {
+    assert.match(meta.sha256, /^[0-9a-fA-F]{64}$/);
+  }
+  if (Object.prototype.hasOwnProperty.call(meta, 'release_tag')) {
+    assert.equal(meta.release_tag, `v${pkg.version}`);
+  }
 });

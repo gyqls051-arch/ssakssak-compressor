@@ -22,6 +22,7 @@ if (process.contextIsolated) {
     saveJobsNow: (items) => ipcRenderer.sendSync('save-jobs-now', items),
     saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
     openExternal: (url) => ipcRenderer.invoke('open-external', url),
+    sendReport: () => ipcRenderer.invoke('send-report'),
     checkUpdate: (options) => ipcRenderer.invoke('check-update', options),
     getUpdatePrefs: () => ipcRenderer.invoke('get-update-prefs'),
     setUpdateAutoCheck: (enabled) => ipcRenderer.invoke('set-update-auto-check', enabled),

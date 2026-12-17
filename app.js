@@ -409,6 +409,22 @@ settingsBtn.addEventListener('click', () => {
   openLayer(settingsModal, closeSettingsBtn, closeSettings);
 });
 closeSettingsBtn.addEventListener('click', closeSettings);
+
+// 브라우저를 못 열었을 때만 안내한다. 열렸으면 브라우저가 앞으로 나온다.
+const REPORT_MESSAGES = {
+  copied: '브라우저를 열지 못했어요. 내용을 복사했으니 브라우저를 열고 붙여 넣어 주세요.',
+  failed: '브라우저를 열지 못했어요. www.ssakkimchi.com/report.html 에서 직접 적어 주세요.',
+};
+async function sendReport(show) {
+  let result = 'failed';
+  try { result = await ssak.sendReport(); } catch { /* 아래 안내를 보인다 */ }
+  if (REPORT_MESSAGES[result]) show(REPORT_MESSAGES[result]);
+}
+const reportStatus = $('#reportStatus');
+$('#reportBtn').addEventListener('click', (event) => {
+  if (event.detail > 1) return;
+  void sendReport((message) => { reportStatus.textContent = message; });
+});
 settingsModal.addEventListener('click', (e) => {
   if (e.target === settingsModal && backdropClickSettled(settingsModal, e)) closeSettings();
 });
@@ -783,6 +799,13 @@ function renderItem(q) {
     details.append(make('summary', '', '상세 기록'), make('pre', '', q.errorInfo.raw));
     errSlot.appendChild(details);
   }
+  const reportBtn = makeButton('btn', '', '문제 보내기');
+  reportBtn.hidden = false;
+  reportBtn.addEventListener('click', (event) => {
+    if (event.detail > 1) return;
+    void sendReport((message) => showSummary(message, 'warn'));
+  });
+  errSlot.appendChild(reportBtn);
 }
 
 async function handleRevealInput(q) {

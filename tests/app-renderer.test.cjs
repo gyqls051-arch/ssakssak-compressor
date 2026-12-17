@@ -313,6 +313,27 @@ test('a source removed after it was added is reported as missing', async () => {
   assert.match(item.errorInfo.next, /다시 추가/);
 });
 
+test('failed card and settings offer to report without handing over anything', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: false, message: 'boom G:\\media\\a.mp4' }) });
+  const calls = [];
+  ssak.sendReport = async (...args) => { calls.push(args); return 'copied'; };
+  const api = await boot(document, ssak);
+  await api.runBatch();
+  const [item] = api.getQueue();
+  const button = item.refs.errSlot.children.at(-1);
+  assert.equal(button.hidden, false);
+  assert.equal(button.children[0].textContent, '문제 보내기');
+  button.dispatch('click', { detail: 1 });
+  button.dispatch('click', { detail: 2 });
+  await tick(3);
+  assert.equal(JSON.stringify(calls), '[[]]');
+  assert.match(document.querySelector('#summaryText').textContent, /브라우저를 열지 못했어요/);
+  document.querySelector('#reportBtn').dispatch('click', { detail: 1 });
+  await tick(3);
+  assert.equal(JSON.stringify(calls), '[[],[]]');
+  assert.match(document.querySelector('#reportStatus').textContent, /붙여 넣어/);
+});
+
 test('clearing the list asks first and Escape keeps it', async () => {
   const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
   const api = await boot(document, ssak);
@@ -440,7 +461,11 @@ test('screen bundles its own font, icons and licence and asks nothing from outsi
   // 설치 ID 와 설정 폴더 이름이 바뀌면 기존 사용자의 설치와 설정이 끊긴다.
   assert.equal(pkg.build.appId, 'com.ssakkimchi.compressor');
   assert.equal(pkg.name, 'ssakssak-video-compressor');
-  assert.equal(pkg.build.nsis.shortcutName, '싹싹김치 비디오 압축기');
+  assert.equal(pkg.build.nsis.shortcutName, '싹싹압축기');
+  assert.equal(pkg.build.productName, '싹싹압축기');
+  // 실행 파일 이름은 그대로 둔다. 작업 표시줄에 고정한 아이콘이 이 파일을 가리킨다.
+  assert.equal(pkg.build.win.executableName, '싹싹김치 비디오 압축기');
+  assert.match(html, /<title>싹싹압축기<\/title>/);
   for (const file of [pkg.build.win.icon, pkg.build.nsis.installerSidebar, pkg.build.nsis.installerHeader]) assert.ok(fs.existsSync(path.join(root, file)), file);
 });
 

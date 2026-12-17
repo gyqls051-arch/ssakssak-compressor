@@ -132,7 +132,7 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     },
     shell: {
       showItemInFolder(p) { shellCalls.push(p); },
-      openExternal() {},
+      openExternal(url) { shellCalls.push(url); },
     },
     session: {
       defaultSession: {
@@ -183,6 +183,11 @@ test('main process cancels renderer analysis probes and trusts only proven user/
 
     const analysisInput = path.join(mediaDir, 'analysis-target.mp4');
     fs.writeFileSync(analysisInput, Buffer.alloc(2048));
+    // 화면이 무엇을 넘기든 문제 보내기 주소에는 앱 이름과 버전만 들어간다.
+    assert.equal(await handlers.get('send-report')(trustedEvent(), 'C:\\Users\\someone\\a.mp4'), 'opened');
+    assert.equal(shellCalls.pop(), 'https://www.ssakkimchi.com/report.html#v=1&app=compressor&av=1.0.3');
+    await assert.rejects(async () => handlers.get('send-report')({ sender: {}, senderFrame: {} }));
+
     holdNextProbes = 1;
     const probePromise = handlers.get('probe')(trustedEvent(), analysisInput).then(
       () => ({ settled: 'resolved' }),

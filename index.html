@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
-<title>싹싹김치 비디오 압축기</title>
+<title>싹싹압축기</title>
 <style>
   @font-face { font-family: Pretendard; src: url(assets/fonts/PretendardVariable.woff2) format('woff2'); font-weight: 100 900; }
 
@@ -201,6 +201,7 @@
   .err-title { font-weight: 760; font-size: 14.5px; color: var(--bad); }
   .err-box p { margin-top: 3px; }
   .err-box p b { font-weight: 720; margin-right: 6px; }
+  .err-box > .btn { margin-top: 8px; }
   .err-details { margin-top: 6px; }
   .err-details summary { display: inline-block; padding: 5px 0; font-weight: 700; color: var(--mute); cursor: pointer; border-radius: 6px; }
   .err-details summary::before { content: '＋ '; }
@@ -307,7 +308,7 @@
   <header class="titlebar">
     <div class="titlebar-in">
       <img src="assets/icon.svg" alt="">
-      <h1 translate="no">싹싹김치 비디오 압축기</h1>
+      <h1 translate="no">싹싹압축기</h1>
       <button type="button" class="icon-btn" id="settingsBtn" aria-label="설정" title="설정"><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg></button>
     </div>
   </header>
@@ -384,6 +385,10 @@
     </div>
     <div class="set">
       <span><b>압축 장치</b><small id="encInfo" aria-live="polite"></small></span>
+    </div>
+    <div class="set">
+      <span><b>문제 보내기</b><small id="reportStatus" role="status" aria-live="polite">홈페이지가 열려요. 앱 이름과 버전만 넘어가요</small></span>
+      <button type="button" class="btn btn-line" id="reportBtn">문제 보내기</button>
     </div>
   </div>
 </div>

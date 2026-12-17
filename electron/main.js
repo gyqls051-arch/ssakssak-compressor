@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -13,6 +13,7 @@ const { runFfprobe } = require('./ffprobe');
 const { TranscodeManager, extractProbeMetrics } = require('./job-manager');
 const { TempRegistry } = require('./temp-registry');
 const { checkLatestRelease } = require('./update-policy');
+const { openReport } = require('./report-link');
 const {
   assertTrustedSender,
   isSameAppUrl,
@@ -400,7 +401,7 @@ function createWindow() {
     ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
     minWidth: 640,
     minHeight: 540,
-    title: '싹싹김치 비디오 압축기',
+    title: '싹싹압축기',
     show: false,
     titleBarStyle: 'hidden',
     titleBarOverlay: titleBarOverlay(),
@@ -753,6 +754,13 @@ handleTrusted('open-external', (_e, url) => {
   const safeUrl = isAllowedExternalUrl(url);
   if (safeUrl) shell.openExternal(safeUrl);
 });
+
+// 화면에서 받는 값은 없다. 주소는 여기서만 만든다.
+handleTrusted('send-report', () => openReport({
+  version: app.getVersion(),
+  open: (url) => shell.openExternal(url),
+  copy: (text) => clipboard.writeText(text),
+}));
 
 handleTrusted('check-update', async (_e, payload) => {
   return await performUpdateCheck({ manual: Boolean(payload?.manual) });

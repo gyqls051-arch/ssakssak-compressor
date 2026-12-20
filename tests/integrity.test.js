@@ -297,6 +297,21 @@ test('이미 있는 이름에는 쓰지 않고 다른 이름을 고른다', () =
   assert.equal(fs.readFileSync(taken, 'utf8'), '사용자 파일');
 });
 
+test('임시 파일 장부: 지우지 못한 파일은 그대로 두고 장부에도 남긴다', () => {
+  const work = path.join(dir, '못지움');
+  fs.mkdirSync(work);
+  const file = path.join(work, 'registry.json');
+  const registry = new TempRegistry({ file });
+  const temp = registry.create(work, '.mp4');
+  const busyFs = { ...fs, unlinkSync: () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } };
+  const busyRegistry = new TempRegistry({ file, fsModule: busyFs, warn: () => {} });
+  assert.equal(busyRegistry.removeSync(temp), 'busy');
+  assert.equal(fs.existsSync(temp.path), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).items.map((e) => e.path), [temp.path]);
+  assert.equal(new TempRegistry({ file }).removeSync(temp), 'gone');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).items, []);
+});
+
 // 임시 파일이 남의 파일로 바뀌는 순간마다: 검증 중 취소, 검증 뒤 저장, 인코더 실패, 강제 정리
 for (const when of ['검증 중 취소', '저장 직전', '인코더 실패', '강제 정리']) {
   test(`작업 중 바뀐 파일은 지우지도 결과로 내놓지도 않는다: ${when}`, async () => {

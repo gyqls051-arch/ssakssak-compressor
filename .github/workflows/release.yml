@@ -50,6 +50,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check packaged app starts hidden until ready
+        run: node scripts/check-packaged-startup.cjs
+
       - name: Create versioned installer copy and SHA256SUMS.txt
         shell: pwsh
         run: |

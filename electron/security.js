@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const APP_PACKAGE = require('../package.json');
+const APP_INFO = require('./app-info.json');
 
 const ALLOWED_MEDIA_EXTS = new Set([
   '.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v',
@@ -17,7 +17,7 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'www.offcut.dev',
 ]);
 
-const OFFICIAL_RELEASES_PATH_PREFIX = `/${APP_PACKAGE.build.publish.owner}/${APP_PACKAGE.build.publish.repo}/releases`;
+const OFFICIAL_RELEASES_PATH_PREFIX = `/${APP_INFO.publish.owner}/${APP_INFO.publish.repo}/releases`;
 
 function normalizePathKey(p, platform = process.platform) {
   const resolved = path.resolve(p);
@@ -204,8 +204,15 @@ function validateMediaInputPath(filePath, { fsModule = fs, platform = process.pl
   let lstat;
   try {
     lstat = fsModule.lstatSync(resolved);
-  } catch {
-    throw new Error('입력 파일을 찾을 수 없습니다');
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw Object.assign(new Error(`입력 파일을 읽을 권한이 없습니다 (${code})`), { code });
+    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw Object.assign(new Error('입력 파일을 찾을 수 없습니다'), { code });
+    }
+    throw Object.assign(new Error(`입력 파일을 확인할 수 없습니다${code ? ` (${code})` : ''}`), code ? { code } : {});
   }
 
   if (lstat.isSymbolicLink()) {
@@ -218,8 +225,15 @@ function validateMediaInputPath(filePath, { fsModule = fs, platform = process.pl
   let canonical;
   try {
     canonical = fsModule.realpathSync(resolved);
-  } catch {
-    throw new Error('파일의 실제 경로를 확인할 수 없습니다');
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw Object.assign(new Error(`입력 파일을 읽을 권한이 없습니다 (${code})`), { code });
+    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw Object.assign(new Error('입력 파일을 찾을 수 없습니다'), { code });
+    }
+    throw Object.assign(new Error(`파일의 실제 경로를 확인할 수 없습니다${code ? ` (${code})` : ''}`), code ? { code } : {});
   }
 
   if (normalizePathKey(canonical, platform) !== normalizePathKey(resolved, platform)) {
@@ -253,8 +267,15 @@ function validateOutputDir({
   let lstat;
   try {
     lstat = fsModule.lstatSync(resolved);
-  } catch {
-    throw new Error('출력 폴더를 찾을 수 없습니다');
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw Object.assign(new Error(`출력 폴더에 접근할 권한이 없습니다 (${code})`), { code });
+    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw Object.assign(new Error('출력 폴더를 찾을 수 없습니다'), { code });
+    }
+    throw Object.assign(new Error(`출력 폴더를 확인할 수 없습니다${code ? ` (${code})` : ''}`), code ? { code } : {});
   }
 
   if (lstat.isSymbolicLink()) {
@@ -267,8 +288,15 @@ function validateOutputDir({
   let canonical;
   try {
     canonical = fsModule.realpathSync(resolved);
-  } catch {
-    throw new Error('출력 폴더의 실제 경로를 확인할 수 없습니다');
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw Object.assign(new Error(`출력 폴더에 접근할 권한이 없습니다 (${code})`), { code });
+    }
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw Object.assign(new Error('출력 폴더를 찾을 수 없습니다'), { code });
+    }
+    throw Object.assign(new Error(`출력 폴더의 실제 경로를 확인할 수 없습니다${code ? ` (${code})` : ''}`), code ? { code } : {});
   }
 
   if (normalizePathKey(canonical, platform) !== normalizePathKey(resolved, platform)) {

@@ -354,6 +354,8 @@ test('TranscodeJob retries once on target overshoot and succeeds when retry fits
     assert.equal(result.warning, null);
     assert.ok(result.outSize <= targetBytes);
     assert.ok(stages.includes('retry'));
+    assert.ok(stages.includes('verify'));
+    assert.ok(stages.includes('save'));
     // Temp files should be cleaned up; only sample.mp4 + sample_압축.mp4 remain
     const remaining = fs.readdirSync(dir).sort();
     assert.deepEqual(remaining, ['sample.mp4', 'sample_압축.mp4']);
@@ -873,5 +875,76 @@ test('real FFmpeg E2E: integrity validation accepts VFR, no-audio, very short, a
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('unknown duration progress events use ratio null and encode stages are reported', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-unknown-progress-'));
+  try {
+    const input = path.join(dir, 'unknown.mp4');
+    fs.writeFileSync(input, Buffer.alloc(1024));
+    const output = reserveOutputPath({ dir, baseName: 'unknown', ext: '.mp4' });
+    const events = [];
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], 'encoded');
+        proc.stderr.emit('data', Buffer.from('time=00:00:02.00 bitrate=100kbits/s\n'));
+        proc.emit('close', 0);
+      },
+    ]);
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'web-720p',
+      duration: 0,
+      encoders: ['libopenh264'],
+      spawnImpl,
+      onProgress: (p) => events.push(p),
+    });
+    const res = await job.run();
+    assert.equal(res.ok, true);
+    assert.ok(events.length > 0);
+    assert.ok(events.every((p) => p.ratio === null), JSON.stringify(events));
+    assert.ok(events.some((p) => p.stage === 'primary'));
+    assert.ok(events.some((p) => p.stage === 'verify'));
+    assert.ok(events.some((p) => p.stage === 'save'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ffmpeg permission failures are tagged with the failing side (input vs output)', async () => {
+  const cases = [
+    ['[in#0 @ 0x1] Error opening input: Permission denied', 'input'],
+    ['[out#0/mp4 @ 0x1] Error opening output file G:\media\.ssak_tmp_1_aaaaaaaaaaaa.mp4: Permission denied', 'output'],
+  ];
+  for (const [line, expected] of cases) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-phase-'));
+    try {
+      const input = path.join(dir, 'movie.mp4');
+      fs.writeFileSync(input, Buffer.alloc(4096));
+      const output = reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' });
+      const spawnImpl = createFakeSpawn([
+        (proc) => {
+          proc.stderr.emit('data', Buffer.from(line + '\n'));
+          proc.emit('close', 1);
+        },
+      ]);
+      const job = new TranscodeJob({
+        ffmpegBin: 'fake-ffmpeg',
+        input,
+        output,
+        presetKey: 'web-720p',
+        duration: 1,
+        encoders: ['libopenh264'],
+        spawnImpl,
+      });
+      await assert.rejects(() => job.run(), (err) => err.code === 'FFMPEG_FAILED' && err.phase === expected);
+      assert.equal(fs.existsSync(output), false);
+      assert.deepEqual(fs.readdirSync(dir), ['movie.mp4']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

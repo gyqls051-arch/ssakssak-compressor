@@ -3,6 +3,7 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const {
   listPresets,
@@ -41,11 +42,20 @@ const {
   formatUpdateNotice,
 } = require('./update-alerts');
 
-const APP_PACKAGE = require('../package.json');
-const APP_REPO = APP_PACKAGE.build.publish.repo;
-const APP_ID = APP_PACKAGE.build.appId; // package.json build.appId 와 같아야 작업 표시줄에서 한 묶음이 된다
+const APP_INFO = require('./app-info.json');
+const APP_REPO = APP_INFO.publish.repo;
+const APP_ID = APP_INFO.appId; // electron-builder.cjs 가 쓰는 app-info.json 의 appId 와 같다
 // app.setName 은 부르지 않는다. 설정 폴더 이름이 바뀌어 기존 사용자의 목록과 설정이 끊긴다.
 const TITLEBAR_HEIGHT = 52;
+
+// 배포본이 실제로 켜지는지 검사할 때만 쓴다. 창은 숨기고, 실제 설정 폴더는 건드리지 않는다.
+const STARTUP_CHECK_FILE_RAW = process.env.SSAK_STARTUP_CHECK === '1'
+  ? String(process.env.SSAK_STARTUP_CHECK_FILE || '')
+  : '';
+const STARTUP_CHECK_FILE = STARTUP_CHECK_FILE_RAW && path.isAbsolute(STARTUP_CHECK_FILE_RAW) && !STARTUP_CHECK_FILE_RAW.includes('\0')
+  ? STARTUP_CHECK_FILE_RAW
+  : '';
+const STARTUP_CHECK = Boolean(STARTUP_CHECK_FILE);
 
 function windowColors() {
   return nativeTheme.shouldUseDarkColors
@@ -77,10 +87,19 @@ function resolveBinary(name) {
   return null;
 }
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
+let startupCheckUserData = '';
+if (STARTUP_CHECK) {
+  startupCheckUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-startup-userdata-'));
+  app.setPath('userData', startupCheckUserData);
+}
+const gotSingleInstanceLock = STARTUP_CHECK || app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 }
+app.on('will-quit', () => {
+  if (!startupCheckUserData) return;
+  try { fs.rmSync(startupCheckUserData, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* ignore */ }
+});
 app.setAppUserModelId(APP_ID);
 Menu.setApplicationMenu(null);
 
@@ -424,7 +443,10 @@ function createWindow() {
   });
 
   // 첫 화면이 다 그려진 뒤에 보여 흰 창이 번쩍이지 않게 한다.
-  win.on('ready-to-show', () => win?.show());
+  win.on('ready-to-show', () => {
+    if (STARTUP_CHECK) markStartupCheckWindowReady();
+    else win?.show();
+  });
   win.webContents.on('before-input-event', handleZoomKeys);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -440,7 +462,7 @@ function createWindow() {
   });
 
   win.webContents.once('did-finish-load', () => {
-    void runStartupUpdateCheck();
+    if (!STARTUP_CHECK) void runStartupUpdateCheck();
   });
 
   win.on('resize', scheduleWindowBoundsSave);
@@ -567,17 +589,54 @@ if (gotSingleInstanceLock) {
 
 // ---------- IPC ----------
 
-handleTrusted('presets', () => ({
-  presets: listPresets(),
-  encoder: Array.isArray(encoder) ? encoder.join(' → ') : encoder,
-  encoderDetecting: Boolean(ffmpegBin && !encoder),
-  ready: !!(ffmpegBin && ffprobeBin),
-  appVersion: app.getVersion(),
-  autoUpdateEnabled: false,
-  settings: readSettings(),
-  persistedJobs: readPersistedJobs(),
-  updatePrefs: loadAlertPrefs(updatePrefsFilePath()),
-}));
+let startupCheckReported = false;
+let startupCheckPayload = null;
+let startupCheckWindowReady = false;
+
+function markStartupCheckWindowReady() {
+  startupCheckWindowReady = true;
+  writeStartupCheckIfReady();
+}
+
+function reportStartupCheck(payload) {
+  if (!STARTUP_CHECK) return;
+  startupCheckPayload = payload;
+  writeStartupCheckIfReady();
+}
+
+function writeStartupCheckIfReady() {
+  if (startupCheckReported || !startupCheckPayload || !startupCheckWindowReady) return;
+  startupCheckReported = true;
+  const report = {
+    ok: true,
+    packaged: app.isPackaged === true,
+    version: app.getVersion(),
+    appId: APP_ID,
+    ready: Boolean(startupCheckPayload.ready),
+  };
+  try {
+    fs.writeFileSync(STARTUP_CHECK_FILE, JSON.stringify(report), 'utf8');
+  } catch (err) {
+    console.warn('[startup-check] failed to write report:', err?.message || err);
+  }
+  setTimeout(() => { app.quit(); }, 25);
+}
+
+handleTrusted('presets', () => {
+  const payload = {
+    presets: listPresets(),
+    encoder: Array.isArray(encoder) ? encoder.join(' → ') : encoder,
+    encoderDetecting: Boolean(ffmpegBin && !encoder),
+    ready: !!(ffmpegBin && ffprobeBin),
+    appVersion: app.getVersion(),
+    autoUpdateEnabled: false,
+    settings: readSettings(),
+    persistedJobs: readPersistedJobs(),
+    updatePrefs: loadAlertPrefs(updatePrefsFilePath()),
+  };
+  reportStartupCheck(payload);
+  return payload;
+});
 
 handleTrusted('select-files', async () => {
   const r = await dialog.showOpenDialog(win, {

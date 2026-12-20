@@ -617,7 +617,8 @@ test('installer stays current-user only and cleans legacy shortcuts through buil
   assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);
   // 옛 실행 파일·제거 파일은 제품 이름이 우리 앱일 때만 지우고, 제거기는 포장 목록의 파일만 지운다.
-  assert.match(nsh, /!macro SSAK_READ_PRODUCT_NAME FILE[\s\S]*ProductName[\s\S]*!macro SSAK_DELETE_OLD_EXE_IF_OURS FILE[\s\S]*\$R9 == "\$\{SSAK_PRODUCT_NAME\}"[\s\S]*\$R9 == "\$\{SSAK_LEGACY_PRODUCT_NAME\}"/);
+  assert.match(nsh, /!macro SSAK_READ_PRODUCT_NAME FILE[\s\S]*ProductName[\s\S]*!macro SSAK_DELETE_OLD_EXE_IF_OURS_IMPL FILE STRICT[\s\S]*\$R9 == "\$\{SSAK_PRODUCT_NAME\}"[\s\S]*\$R9 == "\$\{SSAK_LEGACY_PRODUCT_NAME\}"/);
+  assert.match(nsh, /!macro SSAK_DELETE_OLD_EXE_FOR_INSTALL FILE\s+!insertmacro SSAK_DELETE_OLD_EXE_IF_OURS_IMPL "\$\{FILE\}" "1"/);
   assert.doesNotMatch(nsh, /^\s*Delete "\$INSTDIR\\\$\{SSAK_LEGACY_EXE_NAME\}"\s*$/m);
   assert.doesNotMatch(nsh, /^\s*Delete "\$INSTDIR\\\$\{SSAK_LEGACY_UNINSTALL_NAME\}"\s*$/m);
   assert.doesNotMatch(nsh, /customCheckAppRunning|RMDir \/r/);

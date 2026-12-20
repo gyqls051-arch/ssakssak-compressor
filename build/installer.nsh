@@ -211,7 +211,7 @@
 
 ; 옛 실행 파일이 우리 앱(제품 이름이 새 이름이거나 옛 이름)일 때만 지운다.
 ; 사용자가 같은 이름으로 넣어 둔 다른 파일은 제품 이름이 달라 남는다.
-!macro SSAK_DELETE_OLD_EXE_IF_OURS FILE
+!macro SSAK_DELETE_OLD_EXE_IF_OURS_IMPL FILE STRICT
   ${if} ${FileExists} "${FILE}"
   ${andIfNot} ${FileExists} "${FILE}\*.*"
     Push $R9
@@ -221,18 +221,34 @@
       ClearErrors
       SetFileAttributes "${FILE}" NORMAL
       Delete "${FILE}"
-      ${if} ${Errors}
-        DetailPrint "Old executable is in use, leaving it: ${FILE}"
+      ${if} ${FileExists} "${FILE}"
+        ${if} "${STRICT}" == "1"
+          ${IfNot} ${Silent}
+            MessageBox MB_OK|MB_ICONSTOP|MB_SETFOREGROUND "예전 압축기 제거 파일을 정리하지 못해 설치를 멈췄습니다. 백업 폴더의 restore.cmd로 되돌리거나 파일 잠금을 푼 뒤 다시 설치해 주세요." /SD IDOK
+          ${EndIf}
+          SetErrorLevel 87
+          Quit
+        ${else}
+          DetailPrint "Old executable is in use, leaving it: ${FILE}"
+        ${endif}
       ${endif}
     ${endif}
     Pop $R9
   ${endif}
 !macroend
 
+!macro SSAK_DELETE_OLD_EXE_IF_OURS FILE
+  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS_IMPL "${FILE}" "0"
+!macroend
+
+!macro SSAK_DELETE_OLD_EXE_FOR_INSTALL FILE
+  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS_IMPL "${FILE}" "1"
+!macroend
+
 !macro customInstall
   !insertmacro SSAK_CLEAN_LEGACY_SHORTCUTS
-  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
-  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"
+  !insertmacro SSAK_DELETE_OLD_EXE_FOR_INSTALL "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
+  !insertmacro SSAK_DELETE_OLD_EXE_FOR_INSTALL "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0x1000, 0, 0)'
 
   ; 파일 교체와 전환 백업 마무리가 끝난 뒤에만 완료 표시를 남긴다. 앱은 이 표시의 버전이 자기 버전과 같을 때만

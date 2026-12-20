@@ -285,6 +285,20 @@ try {
                     bytes = [long]([System.IO.FileInfo]::new($source)).Length
                 }
             }
+            $newFiles = @()
+            foreach ($record in $records) {
+                $rel = Get-ValidatedRelative ([string]$record.path)
+                $preTarget = Join-Path $root ($rel.Replace('/', '\'))
+                if (-not [System.IO.File]::Exists($preTarget) -and -not [System.IO.Directory]::Exists($preTarget)) {
+                    $newFiles += [pscustomobject]@{ path = $rel; sha256 = ([string]$record.sha256).ToLowerInvariant() }
+                }
+            }
+            $newUninstaller = ''
+            $unName = [string]$env:SSAK_INSTALL_GUARD_UNINSTALLER_NAME
+            if (-not [string]::IsNullOrWhiteSpace($unName) -and $unName -notmatch '[\\/:]') {
+                $preUn = Join-Path $root $unName
+                if (-not [System.IO.File]::Exists($preUn) -and -not [System.IO.Directory]::Exists($preUn)) { $newUninstaller = $unName }
+            }
             $regKeys = @(
                 $env:SSAK_INSTALL_GUARD_INSTALL_KEY,
                 $env:SSAK_INSTALL_GUARD_UNINSTALL_KEY,
@@ -298,6 +312,8 @@ try {
                 backupDir = $backupDir
                 createdAt = (Get-Date).ToString('o')
                 files = $filesBackup
+                newFiles = $newFiles
+                newUninstaller = $newUninstaller
                 registry = $registry
             }
             [System.IO.File]::Copy($PSCommandPath, (Join-Path $backupDir 'safe-installed-files.ps1'), $true)
@@ -397,6 +413,29 @@ try {
                 [System.IO.File]::Delete($tmp)
             } else { [System.IO.File]::Move($tmp, $dest) }
         }
+        }
+        $backedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        if ($null -ne $j.files) { foreach ($b in $j.files) { [void]$backedPaths.Add([string]$b.path) } }
+        if ($null -ne $j.newFiles) {
+            foreach ($record in $j.newFiles) {
+                $rel = Get-ValidatedRelative ([string]$record.path)
+                if ($backedPaths.Contains($rel)) { continue }
+                $dest = Join-Path $root ($rel.Replace('/', '\'))
+                if ([System.IO.Directory]::Exists($dest)) { continue }
+                if (-not [System.IO.File]::Exists($dest)) { continue }
+                $attrs = [System.IO.File]::GetAttributes($dest)
+                if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                if ((Get-Sha256Hex $dest) -ne ([string]$record.sha256).ToLowerInvariant()) { continue }
+                [System.IO.File]::Delete($dest)
+            }
+        }
+        $newUnName = [string]$j.newUninstaller
+        if (-not [string]::IsNullOrWhiteSpace($newUnName) -and $newUnName -notmatch '[\\/:]' -and -not $backedPaths.Contains($newUnName)) {
+            $newUnPath = Join-Path $root $newUnName
+            if ([System.IO.File]::Exists($newUnPath)) {
+                $attrs = [System.IO.File]::GetAttributes($newUnPath)
+                if (-not ($attrs -band [System.IO.FileAttributes]::ReparsePoint)) { [System.IO.File]::Delete($newUnPath) }
+            }
         }
         Restore-RegistrySnapshot $j.registry
         $j.status = 'restored'

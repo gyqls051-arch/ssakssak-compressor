@@ -775,6 +775,9 @@ test('the automatic second pass is labelled as a second reduction', async () => 
   progress({ stage: 'retry', ratio: 0.4 });
   assert.equal(item.refs.badge.textContent, '2번째로 더 줄이는 중 40%');
   assert.equal(item.refs.barFill.style.transform, 'translateX(-60%)');
+  progress({ stage: 'retry', ratio: 0.1, attempt: 3, message: '목표보다 커서 3번째로 더 줄이고 있어요' });
+  assert.equal(item.refs.badge.textContent, '3번째로 더 줄이는 중 10%');
+  assert.match(item.refs.fmeta.children.at(-1).textContent, /3번째로 더 줄이고 있어요/);
   releaseTranscode({ ok: true, output: 'G:\\media\\movie_압축.mp4', outSize: 500, inputSize: 1000, retried: true });
   await batch;
 });

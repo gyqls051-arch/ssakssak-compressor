@@ -149,6 +149,68 @@ test('computeRetryParams lowers bitrate on overshoot and skips when already with
   assert.equal(retry.maxWidth, 854);
 });
 
+test('target size plan lowers resolution, fps, and audio bitrate for long durations', () => {
+  const source = { inputSize: 200 * 1024 * 1024, inputBitrate: 8_000_000, inputVideoBitrate: 7_800_000, inputAudioBitrate: 128_000 };
+  const fit4min = assessTargetFit({ presetKey: 'discord-10mb', durationSec: 240, ...source });
+  assert.equal(fit4min.feasible, true);
+  assert.ok(fit4min.videoKbps >= 150 && fit4min.videoKbps <= 300, `unexpected 4min videoKbps ${fit4min.videoKbps}`);
+  assert.ok(fit4min.audioKbps <= 64, `unexpected 4min audioKbps ${fit4min.audioKbps}`);
+  assert.ok(fit4min.maxWidth <= 854, `unexpected 4min maxWidth ${fit4min.maxWidth}`);
+  assert.ok(fit4min.fps <= 30, `unexpected 4min fps ${fit4min.fps}`);
+  assert.match(fit4min.warning || '', /길이가 길어서 화질이 많이 낮아져요/);
+
+  const fit10min = assessTargetFit({ presetKey: 'discord-10mb', durationSec: 600, ...source });
+  assert.equal(fit10min.feasible, true);
+  assert.ok(fit10min.videoKbps >= 60 && fit10min.videoKbps <= 120, `unexpected 10min videoKbps ${fit10min.videoKbps}`);
+  assert.ok(fit10min.audioKbps <= 48, `unexpected 10min audioKbps ${fit10min.audioKbps}`);
+  assert.ok(fit10min.maxWidth <= 480, `unexpected 10min maxWidth ${fit10min.maxWidth}`);
+  assert.ok(fit10min.fps <= 12, `unexpected 10min fps ${fit10min.fps}`);
+  assert.match(fit10min.warning || '', /길이가 길어서 화질이 많이 낮아져요/);
+
+  const fit1min25 = assessTargetFit({ presetKey: 'discord-25mb', durationSec: 60, ...source });
+  assert.equal(fit1min25.feasible, true);
+  assert.ok(fit1min25.maxWidth >= 1280, `unexpected 1min25 maxWidth ${fit1min25.maxWidth}`);
+  assert.equal(fit1min25.warning, null);
+});
+
+test('computeRetryParams lowers resolution and fps together with bitrate on repeated overshoot', () => {
+  const preset = PRESET_MAP['discord-10mb'];
+  const first = computeRetryParams({
+    preset,
+    firstPassVideoKbps: 273,
+    firstPassAudioKbps: 48,
+    firstPassMaxWidth: 854,
+    firstPassFps: 30,
+    actualBytes: Math.floor(preset.targetBytes * 1.7),
+  });
+  assert.equal(first.canRetry, true);
+  assert.ok(first.videoKbps < 273, `videoKbps ${first.videoKbps}`);
+  assert.ok(first.maxWidth < 854, `maxWidth ${first.maxWidth}`);
+  assert.ok(first.fps < 30, `fps ${first.fps}`);
+  assert.ok(first.audioKbps <= 48);
+
+  const second = computeRetryParams({
+    preset,
+    firstPassVideoKbps: first.videoKbps,
+    firstPassAudioKbps: first.audioKbps,
+    firstPassMaxWidth: first.maxWidth,
+    firstPassFps: first.fps,
+    actualBytes: Math.floor(preset.targetBytes * 1.5),
+  });
+  assert.equal(second.canRetry, true);
+  assert.ok(second.videoKbps <= first.videoKbps);
+  assert.ok(second.maxWidth <= first.maxWidth && second.fps <= first.fps);
+  assert.ok(second.maxWidth < first.maxWidth || second.fps < first.fps || second.videoKbps < first.videoKbps);
+});
+
+test('encRateArgs enables encoder rate control so libopenh264 and h264_mf follow the bitrate', () => {
+  const openh264 = encRateArgs('libopenh264', 225);
+  assert.ok(openh264.includes('-b:v') && openh264.includes('225k'));
+  assert.deepEqual(openh264.slice(openh264.indexOf('-rc_mode'), openh264.indexOf('-rc_mode') + 2), ['-rc_mode', 'bitrate']);
+  const mf = encRateArgs('h264_mf', 225);
+  assert.deepEqual(mf.slice(mf.indexOf('-rate_control'), mf.indexOf('-rate_control') + 2), ['-rate_control', 'cbr']);
+});
+
 test('reserveOutputPath chooses unique filenames without creating placeholder files', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-reserve-'));
   try {
@@ -400,6 +462,123 @@ test('TranscodeJob reports honest exceededTarget warning when retry still exceed
     assert.equal(result.exceededTarget, true);
     assert.match(result.warning, /목표 용량 초과/);
     assert.equal(result.outSize, Math.floor(targetBytes * 1.1));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('TranscodeJob retries up to 3 times, lowers the plan each time, and keeps the fitting result', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-retry-3-'));
+  try {
+    const input = path.join(dir, 'sample.mp4');
+    fs.writeFileSync(input, Buffer.alloc(1024));
+    const output = reserveOutputPath({ dir, baseName: 'sample', ext: '.mp4' });
+    const targetBytes = PRESET_MAP['discord-10mb'].targetBytes;
+    const sizes = [1.7, 1.4, 1.1, 0.95].map((factor) => Math.floor(targetBytes * factor));
+    const calls = [];
+    const retryEvents = [];
+    const spawnImpl = createFakeSpawn(sizes.map((size) => (proc, args) => {
+      calls.push(args);
+      fs.writeFileSync(args[args.length - 1], Buffer.alloc(size));
+      proc.stderr.emit('data', Buffer.from('time=00:00:30.00\n'));
+      proc.emit('close', 0);
+    }));
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'discord-10mb',
+      duration: 60,
+      inputSize: 20 * 1024 * 1024,
+      inputVideoBitrate: 2_500_000,
+      encoders: ['libopenh264'],
+      spawnImpl,
+      onProgress: (p) => { if (p.stage === 'retry') retryEvents.push(p); },
+    });
+
+    const result = await job.run();
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 4, `expected 1 primary + 3 retries, got ${calls.length}`);
+    assert.deepEqual(retryEvents.filter((p) => p.attempt != null).map((p) => p.attempt), [2, 3, 4]);
+    assert.equal(result.retried, true);
+    assert.equal(result.exceededTarget, false);
+    assert.equal(result.outSize, sizes[3]);
+    const bitrates = calls.map((args) => parseInt(args[args.indexOf('-b:v') + 1], 10));
+    assert.ok(bitrates[1] < bitrates[0] && bitrates[2] <= bitrates[1] && bitrates[3] <= bitrates[2], `bitrates ${bitrates}`);
+    assert.ok(calls[3].join(' ').includes('fps=') || calls[3].includes('-vf'), 'retry filter present');
+    const vf = (args) => args[args.indexOf('-vf') + 1];
+    assert.match(vf(calls[0]), /min\(1280,/);
+    assert.doesNotMatch(vf(calls[3]), /min\(1280,/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('TranscodeJob stops after 3 retries and keeps the smallest result when still over target', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-retry-max-'));
+  try {
+    const input = path.join(dir, 'long.mp4');
+    fs.writeFileSync(input, Buffer.alloc(1024));
+    const output = reserveOutputPath({ dir, baseName: 'long', ext: '.mp4' });
+    const targetBytes = PRESET_MAP['discord-10mb'].targetBytes;
+    const sizes = [1.6, 1.4, 1.2, 1.1, 0.8].map((factor) => Math.floor(targetBytes * factor));
+    const calls = [];
+    const spawnImpl = createFakeSpawn(sizes.map((size) => (proc, args) => {
+      calls.push(args);
+      fs.writeFileSync(args[args.length - 1], Buffer.alloc(size));
+      proc.emit('close', 0);
+    }));
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'discord-10mb',
+      duration: 240,
+      inputSize: 100 * 1024 * 1024,
+      inputVideoBitrate: 3_500_000,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+
+    const result = await job.run();
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 4, `expected 1 primary + 3 retries, got ${calls.length}`);
+    assert.equal(result.retried, true);
+    assert.equal(result.exceededTarget, true);
+    assert.equal(result.outSize, sizes[3]);
+    assert.match(result.warning, /목표 용량 초과/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('target size presets prefer libopenh264 over h264_mf when both are available', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-encoder-pref-'));
+  try {
+    const input = path.join(dir, 'sample.mp4');
+    fs.writeFileSync(input, Buffer.alloc(1024));
+    const output = reserveOutputPath({ dir, baseName: 'sample', ext: '.mp4' });
+    const used = [];
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        used.push(args[args.indexOf('-c:v') + 1]);
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(1024));
+        proc.emit('close', 0);
+      },
+    ]);
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'discord-10mb',
+      duration: 60,
+      encoders: ['h264_mf', 'libopenh264'],
+      spawnImpl,
+    });
+    await job.run();
+    assert.deepEqual(used, ['libopenh264']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

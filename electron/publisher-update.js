@@ -491,10 +491,13 @@ class PublisherUpdater {
     const tempDir = this.deps.tempDir || os.tmpdir()
     const installed = (this.deps.installedBytes || installedSize)(installDir)
     const volumeOf = this.deps.volumeOf || ((p) => path.parse(path.resolve(p)).root.toLowerCase())
+    const unpacked = installed + Math.ceil(installed / INSTALL_GROWTH)
+    // 임시 폴더가 설치 폴더와 다른 드라이브면 거기에도 설치 파일 + 새 앱 한 벌(설치된 크기 × 1.25)이 필요하다. 같은 드라이브면 설치 폴더 몫에 이미 들어 있다.
+    const tempExtra = volumeOf(tempDir) === volumeOf(installDir) ? 0 : unpacked
     const parts = [
       [this.root, downloaded ? 0 : release.size],
-      [installDir, installed + Math.ceil(installed / INSTALL_GROWTH)],
-      [tempDir, release.size]
+      [installDir, unpacked],
+      [tempDir, release.size + tempExtra]
     ]
     const needs = new Map()
     for (const [target, amount] of parts) {

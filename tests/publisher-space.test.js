@@ -68,8 +68,9 @@ test('설치 폴더 드라이브가 모자라면 받기 전에 멈추고 얼마�
   assert.deepEqual(c.opened, [channel]); // 설치 파일 주소는 열지도 않았다
 });
 
+// 설치 프로그램은 설치 파일을 임시 폴더에 풀어 놓고 새 앱도 거기에 한 벌 만든 뒤 옮긴다고 보고, 설치 폴더와 드라이브가 다르면 임시 쪽도 설치 파일 + 설치된 크기 x 1.25 를 남긴다
 test('임시 폴더 드라이브가 모자라면 받기 전에 멈춘다', async (t) => {
-  const c = make(t, { free: { tmp: MARGIN + SETUP - 5 } });
+  const c = make(t, { free: { tmp: MARGIN + SETUP + unpacked() - 5 } });
   const release = await c.updater.check();
   await assert.rejects(c.updater.download(release), (e) => e.code === 'disk_full' && e.short.bytes === 5);
   assert.deepEqual(c.opened, [channel]);
@@ -100,7 +101,7 @@ test('설치 프로그램을 띄우기 직전에 한 번 더 보고, 모자라�
   const release = await c.updater.check();
   const file = await c.updater.download(release);
   c.deps.freeSpace = (p) => (path.basename(p) === 'tmp' ? 100 : 1e13); // 받은 뒤 다른 프로그램이 임시 폴더 드라이브를 채웠다
-  await assert.rejects(c.updater.launchInstaller(file, release), (e) => e.code === 'disk_full' && e.short.bytes === MARGIN + SETUP - 100);
+  await assert.rejects(c.updater.launchInstaller(file, release), (e) => e.code === 'disk_full' && e.short.bytes === MARGIN + SETUP + unpacked() - 100);
   assert.deepEqual(c.spawned, []);
   assert.equal(c.updater.state().installing, undefined); // '설치 중' 기록도 남기지 않았다
 });

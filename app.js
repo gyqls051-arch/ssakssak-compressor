@@ -803,7 +803,10 @@ function badgeFor(q, active, pct) {
     if (q.stage === 'verify') return ['확인 중', ''];
     if (q.stage === 'save') return ['저장 중', ''];
     if (q.stage === 'measure') return ['길이 재는 중', ''];
-    if (q.stage === 'retry') return [pct === null ? '2번째로 더 줄이는 중' : `2번째로 더 줄이는 중 ${pct}%`, ''];
+    if (q.stage === 'retry') {
+      const attempt = q.retryAttempt || 2;
+      return [pct === null ? `${attempt}번째로 더 줄이는 중` : `${attempt}번째로 더 줄이는 중 ${pct}%`, ''];
+    }
     const prefix = q.state === '재시도' ? '다시 압축 중' : '압축 중';
     return [pct === null ? prefix : `${prefix} ${pct}%`, ''];
   }
@@ -1233,6 +1236,7 @@ async function runBatch(targets) {
     q.pct = 0;
     q.stage = '';
     q.stageMsg = '';
+    q.retryAttempt = 0;
     q.outMsg = '';
     q.outSize = 0;
     q.warningMsg = '';
@@ -1273,7 +1277,7 @@ async function runBatch(targets) {
         if (r.outSize) totalOutBytes += r.outSize;
 
         q.outSize = r.outSize || 0;
-        q.outMsg = r.retried ? '목표에 맞춰 한 번 더 압축했어요' : '원본 옆에 저장했어요';
+        q.outMsg = r.retried ? '목표에 맞춰 더 줄였어요' : '원본 옆에 저장했어요';
 
         if (r.exceededTarget) {
           q.state = '용량 초과';
@@ -1693,7 +1697,8 @@ ssak.onProgress((p) => {
     const stateChanged = curQ.state !== '재시도';
     curQ.state = '재시도';
     curQ.stage = 'retry';
-    curQ.stageMsg = p.message || '목표에 맞춰 2번째로 더 줄이고 있어요';
+    curQ.retryAttempt = Number.isInteger(p?.attempt) && p.attempt >= 2 ? p.attempt : (curQ.retryAttempt || 2);
+    curQ.stageMsg = p.message || curQ.stageMsg || '목표에 맞춰 더 줄이고 있어요';
     curQ.pct = ratioPct;
     if (stateChanged) persistQueue();
   } else if (stage === 'measure' || stage === 'unknown') {

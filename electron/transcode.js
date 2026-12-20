@@ -52,6 +52,36 @@ function scaleFilter(maxDim) {
   return `scale='if(gte(iw,ih),max(2,trunc(min(${maxDim},iw)/2)*2),-2)':'if(gte(iw,ih),-2,max(2,trunc(min(${maxDim},ih)/2)*2))':flags=lanczos`;
 }
 
+// 목표 용량 프리셋에서 길이에 맞춰 해상도·프레임 수를 낮추는 사다리 (긴 변 기준, 짝수)
+const RESOLUTION_LADDER = [1920, 1280, 854, 640, 480, 426, 320, 240];
+const FPS_LADDER = [30, 24, 15, 12, 10];
+const MAX_TARGET_RETRIES = 3;
+
+function pickResolutionForBitrate(maxWidth, videoKbps) {
+  const cap = Math.max(240, Number.isFinite(maxWidth) && maxWidth > 0 ? maxWidth : 1280);
+  let width;
+  if (videoKbps >= 1500) width = 1920;
+  else if (videoKbps >= 700) width = 1280;
+  else if (videoKbps >= 200) width = 854;
+  else if (videoKbps >= 130) width = 640;
+  else if (videoKbps >= 90) width = 480;
+  else if (videoKbps >= 60) width = 426;
+  else width = 320;
+  return Math.min(cap, width);
+}
+
+function pickFpsForBitrate(videoKbps) {
+  if (videoKbps >= 250) return 30;
+  if (videoKbps >= 160) return 24;
+  if (videoKbps >= 100) return 15;
+  if (videoKbps >= 70) return 12;
+  return 10;
+}
+
+function nextRung(ladder, current) {
+  return ladder.find((value) => value < current) ?? ladder[ladder.length - 1];
+}
+
 const COMMON_OUT = (output) => ['-movflags', '+faststart', '-y', output];
 
 function computeTranscodeTimeoutMs(durationSec) {
@@ -318,6 +348,12 @@ async function detectEncoders(ffmpegBin) {
   return working;
 }
 
+// 목표 용량 프리셋은 비트레이트를 실제로 지키는 인코더를 먼저 쓴다. h264_mf 는 낮은 비트레이트에서 요청을 크게 넘긴다.
+function preferBitrateEncoder(encoders) {
+  if (!encoders.includes('libopenh264') || !encoders.includes('h264_mf')) return encoders;
+  return [...encoders.filter((e) => e !== 'libopenh264' && e !== 'h264_mf'), 'libopenh264', 'h264_mf'];
+}
+
 // 품질 모드 인자 (CRF 계열 프리셋용) — 인코더별 문법이 다르다.
 function mfQualityFromCrf(crf) {
   const numeric = Number.isFinite(crf) ? crf : 23;
@@ -342,7 +378,8 @@ function encRateArgs(enc, kbps) {
   const safeKbps = Math.min(maxForEnc, Math.max(MIN_CAPPED_VIDEO_KBPS, Math.floor(numeric)));
   const bufsizeKbps = Math.min(maxForEnc * 2, safeKbps * 2);
   const base = ['-b:v', `${safeKbps}k`, '-maxrate', `${safeKbps}k`, '-bufsize', `${bufsizeKbps}k`];
-  if (enc === 'libopenh264') return [...base, '-profile:v', 'high'];
+  if (enc === 'libopenh264') return [...base, '-profile:v', 'high', '-rc_mode', 'bitrate'];
+  if (enc === 'h264_mf') return [...base, '-rate_control', 'cbr'];
   return base;
 }
 
@@ -370,11 +407,12 @@ function buildTargetSizeArgs({
   });
   const videoKbps = override?.videoKbps ?? fit.videoKbps;
   const audioKbps = override?.audioKbps ?? fit.audioKbps;
-  const maxWidth = override?.maxWidth ?? preset.maxWidth;
+  const maxWidth = override?.maxWidth ?? fit.maxWidth ?? preset.maxWidth;
+  const fps = override?.fps ?? fit.fps ?? 30;
   return [
     '-i', input,
     '-c:v', enc, ...encRateArgs(enc, videoKbps),
-    '-vf', scaleFilter(maxWidth),
+    '-vf', `fps=${fps},${scaleFilter(maxWidth)}`,
     '-c:a', 'aac', '-b:a', `${audioKbps}k`,
     ...COMMON_OUT(output),
   ];
@@ -392,7 +430,7 @@ const PRESET_MAP = {
     safetyMargin: DEFAULT_SAFETY_MARGIN,
     defaultAudioKbps: 128,
     minAudioKbps: DEFAULT_MIN_AUDIO_KBPS,
-    minVideoKbps: DEFAULT_MIN_VIDEO_KBPS,
+    minVideoKbps: MIN_CAPPED_VIDEO_KBPS,
     maxWidth: 1920,
     retryMaxWidth: 1280,
     needs: { duration: true },
@@ -410,7 +448,7 @@ const PRESET_MAP = {
     safetyMargin: DEFAULT_SAFETY_MARGIN,
     defaultAudioKbps: 96,
     minAudioKbps: DEFAULT_MIN_AUDIO_KBPS,
-    minVideoKbps: DEFAULT_MIN_VIDEO_KBPS,
+    minVideoKbps: MIN_CAPPED_VIDEO_KBPS,
     maxWidth: 1920,
     retryMaxWidth: 1280,
     needs: { duration: true },
@@ -428,7 +466,7 @@ const PRESET_MAP = {
     safetyMargin: DEFAULT_SAFETY_MARGIN,
     defaultAudioKbps: 96,
     minAudioKbps: DEFAULT_MIN_AUDIO_KBPS,
-    minVideoKbps: DEFAULT_MIN_VIDEO_KBPS,
+    minVideoKbps: MIN_CAPPED_VIDEO_KBPS,
     maxWidth: 1280,
     retryMaxWidth: 854,
     needs: { duration: true },
@@ -564,8 +602,8 @@ function assessTargetFit({
     ? Math.min(budgetTotalKbps, sourceTotalKbps * SOURCE_CAP_RATIO)
     : budgetTotalKbps;
 
-  if (effectiveTotalKbps - audioKbps < 300) {
-    if (effectiveTotalKbps - 64 >= minVideoKbps) audioKbps = Math.min(audioKbps, 64);
+  if (effectiveTotalKbps < 600) {
+    if (effectiveTotalKbps >= 400) audioKbps = Math.min(audioKbps, 64);
     else audioKbps = Math.min(audioKbps, minAudioKbps);
   }
 
@@ -595,16 +633,19 @@ function assessTargetFit({
   // 최소 비트레이트 기준 예상 최소 용량 (컨테이너 오버헤드 약 3% 반영)
   const minPossibleBytes = Math.ceil(((minTotalKbps * 1000 * durationSec) / 8) * 1.03);
   const maxDurationSec = Math.floor((preset.targetBytes * margin * 8) / (minTotalKbps * 1000));
+  // 원본이 작아 비트레이트가 원본 기준으로 제한되어도, 목표 예산이 넉넉하면 해상도는 낮추지 않는다.
+  const maxWidth = pickResolutionForBitrate(preset.maxWidth || 1920, targetBudgetVideoKbps);
+  const fps = pickFpsForBitrate(targetBudgetVideoKbps);
   const tight = feasible && !alreadyUnderTarget && videoKbps < 350;
 
   let warning = null;
   let infoNote = null;
   if (!feasible) {
-    warning = `영상이 길어 최소 예상 용량(${formatMB(minPossibleBytes)})이 목표(${formatMB(preset.targetBytes)})를 초과할 수 있어요. 영상 길이를 줄이거나 더 큰 프리셋을 권장합니다.`;
+    warning = `길이가 길어서 화질이 많이 낮아져요. 영상이 길어 최소 예상 용량(${formatMB(minPossibleBytes)})이 목표(${formatMB(preset.targetBytes)})를 초과할 수 있어요. 영상 길이를 줄이거나 더 큰 프리셋을 권장합니다.`;
   } else if (alreadyUnderTarget) {
     infoNote = `원본(${formatMB(validInputSize)})이 이미 목표 용량(${formatMB(preset.targetBytes)}) 이하예요. 압축 시 원본보다 커지지 않도록 비트레이트를 제한합니다.`;
   } else if (tight) {
-    warning = `목표 용량(${formatMB(preset.targetBytes)})에 맞추기 위해 낮은 비트레이트(${videoKbps} kbps)로 압축되어 화질 저하가 클 수 있어요.`;
+    warning = `길이가 길어서 화질이 많이 낮아져요. 목표 용량(${formatMB(preset.targetBytes)})에 맞추기 위해 낮은 비트레이트(${videoKbps} kbps, 최대 ${maxWidth}px, ${fps}fps)로 압축해요.`;
   }
 
   return {
@@ -613,6 +654,8 @@ function assessTargetFit({
     durationSec,
     videoKbps,
     audioKbps,
+    maxWidth,
+    fps,
     minVideoKbps,
     minAudioKbps,
     minPossibleBytes,
@@ -630,6 +673,8 @@ function computeRetryParams({
   preset,
   firstPassVideoKbps,
   firstPassAudioKbps,
+  firstPassMaxWidth = null,
+  firstPassFps = null,
   actualBytes,
   targetBytesOverride = null,
 }) {
@@ -644,17 +689,25 @@ function computeRetryParams({
     : (preset.minVideoKbps || DEFAULT_MIN_VIDEO_KBPS);
   const minAudioKbps = preset.minAudioKbps || DEFAULT_MIN_AUDIO_KBPS;
 
-  // 실제 출력 대비 88% 목표 비율로 하향 조정 (0.35 ~ 0.85 범위 클램프)
+  // 실제 출력 대비 88% 목표 비율로 하향 조정 (0.25 ~ 0.85 범위 클램프)
   const rawScale = (limitBytes * 0.88) / actualBytes;
-  const scale = Math.min(0.85, Math.max(0.35, rawScale));
+  const scale = Math.min(0.85, Math.max(0.25, rawScale));
   const nextVideoKbps = Math.max(minVideoKbps, Math.floor(firstPassVideoKbps * scale));
   const nextAudioKbps = Math.max(minAudioKbps, Math.min(firstPassAudioKbps, nextVideoKbps < 300 ? minAudioKbps : 64));
-  const nextMaxWidth = preset.retryMaxWidth || Math.min(preset.maxWidth || 1280, 1280);
+  const currentWidth = Math.max(240, Number(firstPassMaxWidth) || preset.maxWidth || 1280);
+  const currentFps = Number(firstPassFps) || 30;
+  let nextMaxWidth = Math.min(currentWidth, pickResolutionForBitrate(preset.maxWidth || 1920, nextVideoKbps));
+  let nextFps = Math.min(currentFps, pickFpsForBitrate(nextVideoKbps));
+  if (scale < 0.8) {
+    nextMaxWidth = Math.min(nextMaxWidth, nextRung(RESOLUTION_LADDER, currentWidth));
+    nextFps = Math.min(nextFps, nextRung(FPS_LADDER, currentFps));
+  }
 
   const reducedSomething =
     nextVideoKbps < firstPassVideoKbps ||
     nextAudioKbps < firstPassAudioKbps ||
-    nextMaxWidth < (preset.maxWidth || 1920);
+    nextMaxWidth < currentWidth ||
+    nextFps < currentFps;
 
   if (!reducedSomething) {
     return { canRetry: false };
@@ -665,6 +718,7 @@ function computeRetryParams({
     videoKbps: nextVideoKbps,
     audioKbps: nextAudioKbps,
     maxWidth: nextMaxWidth,
+    fps: nextFps,
   };
 }
 
@@ -744,7 +798,8 @@ class TranscodeJob {
     this._inputBitrate = inputBitrate;
     this._inputVideoBitrate = inputVideoBitrate;
     this._inputAudioBitrate = inputAudioBitrate;
-    this.encoders = Array.isArray(encoders) && encoders.length ? encoders : [encoder || 'libopenh264'];
+    const requestedEncoders = Array.isArray(encoders) && encoders.length ? encoders.slice() : [encoder || 'libopenh264'];
+    this.encoders = preset.targetBytes ? preferBitrateEncoder(requestedEncoders) : requestedEncoders;
     this.duration = duration;
     this.onProgress = onProgress;
     this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : computeTranscodeTimeoutMs(duration);
@@ -916,7 +971,7 @@ class TranscodeJob {
       this._openTemps.add(temp);
       try {
         const run = await this._runOnce(enc, temp.path, override, stage);
-        return { ...run, temp };
+        return { ...run, temp, encoder: enc };
       } catch (e) {
         lastErr = e;
         await this._discard(temp);
@@ -1015,62 +1070,91 @@ class TranscodeJob {
         throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
       }
 
-      const primaryRun = await this._runWithEncoders(null, 'primary');
-      let chosen = primaryRun.temp;
-      this.onProgress?.({ seconds: this.duration, ratio: this.duration > 0 ? 1 : null, stage: 'verify' });
-      integrityWarning = await this._checkIntegrity(primaryRun);
-      let finalSize = this.fsModule.statSync(chosen.path).size;
-
-      // 목표 용량 초과 또는 이미 목표 이하 원본보다 커진 경우 1회 자동 비트레이트 하향 재시도
+      // 목표 용량 초과 또는 이미 목표 이하 원본보다 커진 경우 비트레이트·해상도·프레임·소리를 낮춰 최대 3번 다시 한다.
       const effectiveLimitBytes = this.preset.targetBytes
         ? (this._inputSize > 0 && this._inputSize <= this.preset.targetBytes ? this._inputSize : this.preset.targetBytes)
         : 0;
+      const maxAttempts = preFit && effectiveLimitBytes > 0 ? 1 + MAX_TARGET_RETRIES : 1;
+      let attemptParams = preFit
+        ? { videoKbps: preFit.videoKbps, audioKbps: preFit.audioKbps, maxWidth: preFit.maxWidth, fps: preFit.fps }
+        : null;
+      let bestRun = null;
+      let bestSize = 0;
+      let bestEncoder = null;
+      let bestWarning = null;
+      let attempts = 0;
 
-      if (effectiveLimitBytes > 0 && finalSize > effectiveLimitBytes && !this.cancelled && preFit) {
-        const retryPlan = computeRetryParams({
-          preset: this.preset,
-          firstPassVideoKbps: preFit.videoKbps,
-          firstPassAudioKbps: preFit.audioKbps,
-          actualBytes: finalSize,
-          targetBytesOverride: effectiveLimitBytes,
-        });
-
-        if (retryPlan.canRetry) {
+      for (let attemptNo = 1; attemptNo <= maxAttempts; attemptNo++) {
+        attempts = attemptNo;
+        if (this.cancelled) throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
+        if (attemptNo > 1) {
           this.onProgress?.({
             seconds: 0,
             ratio: this.duration > 0 ? 0 : null,
             stage: 'retry',
-            message: finalSize > this.preset.targetBytes
-              ? '목표보다 커서 2번째로 더 줄이고 있어요'
-              : '원본보다 커지지 않게 2번째로 더 줄이고 있어요',
+            attempt: attemptNo,
+            message: bestSize > (this.preset.targetBytes || 0)
+              ? `목표보다 커서 ${attemptNo}번째로 더 줄이고 있어요`
+              : `원본보다 커지지 않게 ${attemptNo}번째로 더 줄이고 있어요`,
           });
-
-          let retryRun = null;
-          try {
-            retryRun = await this._runWithEncoders(retryPlan, 'retry');
-            this.onProgress?.({ seconds: this.duration, ratio: this.duration > 0 ? 1 : null, stage: 'verify' });
-            const retryWarning = await this._checkIntegrity(retryRun);
-            const retrySize = this.fsModule.statSync(retryRun.temp.path).size;
-            if (retrySize < finalSize) {
-              retried = true;
-              await this._discard(chosen);
-              chosen = retryRun.temp;
-              integrityWarning = retryWarning;
-              finalSize = retrySize;
-            } else {
-              await this._discard(retryRun.temp);
-            }
-          } catch (retryErr) {
-            if (retryRun) await this._discard(retryRun.temp);
-            if (this.cancelled) throw retryErr;
-            // 재시도 실패 시 1차 결과가 남아있으므로 정직한 경고와 함께 반환
-          }
         }
+
+        let run = null;
+        try {
+          run = await this._runWithEncoders(attemptNo === 1 ? null : attemptParams, attemptNo === 1 ? 'primary' : 'retry');
+        } catch (err) {
+          if (attemptNo === 1 || !bestRun || this.cancelled) throw err;
+          break;
+        }
+        if (this.cancelled) {
+          await this._discard(run.temp);
+          throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
+        }
+        this.onProgress?.({ seconds: this.duration, ratio: this.duration > 0 ? 1 : null, stage: 'verify' });
+        let warning = null;
+        try {
+          warning = await this._checkIntegrity(run);
+        } catch (err) {
+          await this._discard(run.temp);
+          if (attemptNo === 1 || !bestRun || this.cancelled) throw err;
+          break;
+        }
+        const size = this.fsModule.statSync(run.temp.path).size;
+        if (!bestRun || size < bestSize) {
+          if (bestRun) await this._discard(bestRun.temp);
+          bestRun = run;
+          bestSize = size;
+          bestEncoder = run.encoder || this.usedEncoder;
+          bestWarning = warning;
+          if (attemptNo > 1) retried = true;
+        } else {
+          await this._discard(run.temp);
+          if (attemptNo > 1) break;
+        }
+
+        if (!effectiveLimitBytes || bestSize <= effectiveLimitBytes || !attemptParams || attemptNo >= maxAttempts) break;
+        const nextPlan = computeRetryParams({
+          preset: this.preset,
+          firstPassVideoKbps: attemptParams.videoKbps,
+          firstPassAudioKbps: attemptParams.audioKbps,
+          firstPassMaxWidth: attemptParams.maxWidth,
+          firstPassFps: attemptParams.fps,
+          actualBytes: bestSize,
+          targetBytesOverride: effectiveLimitBytes,
+        });
+        if (!nextPlan.canRetry) break;
+        attemptParams = nextPlan;
       }
 
       if (this.cancelled) {
         throw createTranscodeError('사용자에 의해 취소됨', 'ABORTED');
       }
+      if (!bestRun) {
+        throw createTranscodeError('압축 결과를 만들지 못했습니다', 'TRANSCODE_FAILED');
+      }
+      integrityWarning = bestWarning;
+      const chosen = bestRun.temp;
+      this.usedEncoder = bestEncoder;
 
       // 그 사이 다른 파일로 바뀌었으면 남의 파일을 결과로 내놓지 않는다.
       if (['foreign', 'gone'].includes(this.temps.inspect(chosen))) {
@@ -1106,6 +1190,7 @@ class TranscodeJob {
         largerThanInput,
         alreadyUnderTarget: Boolean(preFit?.alreadyUnderTarget),
         retried,
+        attempts,
         usedEncoder: this.usedEncoder,
         warning,
         integrityWarning,

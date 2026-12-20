@@ -3,6 +3,10 @@
   "repository": "gyqls051-arch/ssakssak-compressor",
   "assetName": "SsakSsak-Compressor-Setup.exe",
   "installMarker": "install-complete.txt",
-  "setupArgs": ["/S", "--updated", "--force-run"],
-  "publicKey": ""
+  "setupArgs": [
+    "/S",
+    "--updated",
+    "--force-run"
+  ],
+  "publicKey": "fbb92e44b65bb54e12c8bd7e873cf9a121191e96b6212edb42e30eae198cdcfa"
 }

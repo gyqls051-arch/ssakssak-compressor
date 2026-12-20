@@ -1,8 +1,12 @@
 ; 싹싹압축기 설치 범위 고정과 옛 이름 정리.
 ; 설치·제거 모두 현재 사용자로만 한다. 모든 사용자 선택 화면은 나오지 않는다(allowElevation: false).
+; 제거는 포장 목록(safe-install-guard.nsh)으로 확인한 파일만 지운다.
 
 !include LogicLib.nsh
+!include "${__FILEDIR__}\safe-install-guard.nsh"
 
+!define SSAK_PRODUCT_NAME "싹싹압축기"
+!define SSAK_LEGACY_PRODUCT_NAME "싹싹김치 비디오 압축기"
 !define SSAK_LEGACY_EXE_NAME "싹싹김치 비디오 압축기.exe"
 !define SSAK_LEGACY_UNINSTALL_NAME "Uninstall 싹싹김치 비디오 압축기.exe"
 !define SSAK_LEGACY_SHORTCUT_NAME "싹싹김치 비디오 압축기"
@@ -78,6 +82,7 @@
     StrCpy $hasPerUserInstallation "1"
     !insertmacro setInstallModePerUser
   ${EndIf}
+  !insertmacro SSAK_CHECK_INSTALL_DESTINATION
 !macroend
 
 ; 옛 이름 바로가기가 우리 실행 파일을 가리킬 때만 지운다. 읽지 못하거나 다른 프로그램이면 남긴다.
@@ -123,15 +128,116 @@
   !insertmacro SSAK_DELETE_LEGACY_SHORTCUT "$SMPROGRAMS\${SSAK_LEGACY_SHORTCUT_NAME}.lnk"
 !macroend
 
+; 파일 속성의 제품 이름을 $R9 에 읽는다. 읽지 못하면 "none".
+!macro SSAK_READ_PRODUCT_NAME FILE
+  StrCpy $R9 "none"
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+
+  StrCpy $0 "${FILE}"
+  System::Call 'version::GetFileVersionInfoSizeW(w "$0", *i .R1) i.R2'
+  ${if} $R2 > 0
+    System::Alloc $R2
+    Pop $R4
+    System::Call 'version::GetFileVersionInfoW(w "$0", i 0, i $R2, p R4) i.R5'
+    ${if} $R5 != 0
+      System::Call 'version::VerQueryValueW(p R4, w "\VarFileInfo\Translation", *p .R6, *i .R7) i.R8'
+      ${if} $R8 != 0
+        System::Call '*$R6(&i2 .R1, &i2 .R2)'
+        IntFmt $R3 "%x" $R1
+        StrLen $R5 $R3
+        ${if} $R5 == 1
+          StrCpy $R3 "000$R3"
+        ${elseIf} $R5 == 2
+          StrCpy $R3 "00$R3"
+        ${elseIf} $R5 == 3
+          StrCpy $R3 "0$R3"
+        ${endif}
+        IntFmt $R5 "%x" $R2
+        StrLen $R6 $R5
+        ${if} $R6 == 1
+          StrCpy $R5 "000$R5"
+        ${elseIf} $R6 == 2
+          StrCpy $R5 "00$R5"
+        ${elseIf} $R6 == 3
+          StrCpy $R5 "0$R5"
+        ${endif}
+        StrCpy $0 "\StringFileInfo\$R3$R5\ProductName"
+        System::Call 'version::VerQueryValueW(p R4, w "$0", *p .R6, *i .R7) i.R8'
+        ${if} $R8 != 0
+          System::Call 'kernel32::lstrcpynW(w .R9, p R6, i 260)'
+        ${endif}
+      ${endif}
+    ${endif}
+    ${if} $R4 != 0
+      System::Free $R4
+    ${endif}
+  ${endif}
+
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
+; 옛 실행 파일이 우리 앱(제품 이름이 새 이름이거나 옛 이름)일 때만 지운다.
+; 사용자가 같은 이름으로 넣어 둔 다른 파일은 제품 이름이 달라 남는다.
+!macro SSAK_DELETE_OLD_EXE_IF_OURS FILE
+  ${if} ${FileExists} "${FILE}"
+  ${andIfNot} ${FileExists} "${FILE}\*.*"
+    Push $R9
+    !insertmacro SSAK_READ_PRODUCT_NAME "${FILE}"
+    ${if} $R9 == "${SSAK_PRODUCT_NAME}"
+    ${orIf} $R9 == "${SSAK_LEGACY_PRODUCT_NAME}"
+      ClearErrors
+      SetFileAttributes "${FILE}" NORMAL
+      Delete "${FILE}"
+      ${if} ${Errors}
+        DetailPrint "Old executable is in use, leaving it: ${FILE}"
+      ${endif}
+    ${endif}
+    Pop $R9
+  ${endif}
+!macroend
+
 !macro customInstall
   !insertmacro SSAK_CLEAN_LEGACY_SHORTCUTS
-  Delete "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
-  Delete "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"
+  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
+  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0x1000, 0, 0)'
 
   ; 파일 교체가 모두 끝난 뒤, 앱을 다시 켜기(--force-run) 전에 완료 표시를 남긴다. 앱은 이 표시의 버전이 자기 버전과 같을 때만
   ; "업데이트했어요"로 보고, 아니면 "다시 설치하기"를 보여 준다. 설치가 중간에 멈추면 이 줄까지 오지 못해 표시가 없거나 옛 버전이다.
-  Delete "$INSTDIR\install-complete.txt"
   ClearErrors
   FileOpen $R9 "$INSTDIR\install-complete.txt" w
   ${IfNot} ${Errors}
@@ -141,8 +247,7 @@
 !macroend
 
 !macro customUnInstall
-  Delete "$INSTDIR\install-complete.txt"
   !insertmacro SSAK_CLEAN_LEGACY_SHORTCUTS
-  Delete "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
-  Delete "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"
+  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
+  !insertmacro SSAK_DELETE_OLD_EXE_IF_OURS "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"
 !macroend

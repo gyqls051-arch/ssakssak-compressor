@@ -585,10 +585,22 @@ test('installer stays current-user only and cleans legacy shortcuts through buil
   assert.equal(buildConfig.nsis.allowElevation, false);
   assert.equal(buildConfig.nsis.allowToChangeInstallationDirectory, false);
   assert.equal(buildConfig.nsis.include, undefined);
-  assert.equal(buildConfig.afterPack, undefined);
+  assert.equal(buildConfig.afterPack, 'scripts/build-hooks.js');
+  assert.equal(buildConfig.afterSign, 'scripts/build-hooks.js');
   const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
+  const guard = fs.readFileSync(path.join(root, 'build', 'safe-install-guard.nsh'), 'utf8');
+  const hooksText = fs.readFileSync(path.join(root, 'scripts', 'build-hooks.js'), 'utf8');
   assert.match(nsh, /!macro customInstallMode\s+StrCpy \$isForceCurrentInstall "1"\s+!macroend/);
-  assert.match(nsh, /!macro customInit[\s\S]*ReadRegStr \$0 HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*예전에 모든 사용자용으로 설치한 싹싹압축기가 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$\{isForAllUsers\}[\s\S]*이 앱은 지금 사용자용으로만 설치할 수 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser/);
+  assert.match(nsh, /!macro customInit[\s\S]*ReadRegStr \$0 HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*예전에 모든 사용자용으로 설치한 싹싹압축기가 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$\{isForAllUsers\}[\s\S]*이 앱은 지금 사용자용으로만 설치할 수 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser[\s\S]*!insertmacro SSAK_CHECK_INSTALL_DESTINATION\s+!macroend/);
+  assert.ok(nsh.includes('!include "${__FILEDIR__}\\safe-install-guard.nsh"'));
+  assert.match(guard, /ReadRegStr \$0 HKCU "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString/);
+  assert.match(guard, /SetErrorLevel 87\s+Quit/);
+  assert.match(guard, /!macro customRemoveFiles\s+!insertmacro SSAK_RUN_FILE_GUARD RemoveOwned/);
+  assert.match(guard, /!macro customRemoveFiles[\s\S]*!insertmacro SSAK_DELETE_OWN_UNINSTALLER/);
+  assert.ok(guard.includes('-ExecutionPolicy Bypass'));
+  assert.match(hooksText, /files\.push\(\{ path: 'install-complete\.txt', sha256: marker \}\)/);
+  assert.match(hooksText, /files\.push\(\{ path: 'uninstallerIcon\.ico', sha256: await digestFile\(INSTALLER_ICON\) \}\)/);
+  assert.match(hooksText, /process\.env\.SSAK_NSIS_OWNED_FILES = filename/);
   // UAC 로 올라간 실행만 옛 제거기를 부르기 전에 막는다: 토큰 TokenElevationType(18) 값 2. 못 읽으면 관리자일 때만. 토큰 핸들은 닫는다.
   const elev = nsh.match(/!macro SSAK_BLOCK_UAC_ELEVATED EXIT_CODE[\s\S]*?!macroend/)[0];
   assert.match(elev, /OpenProcessToken\(p r2, i 8, \*p \.r3\)/);
@@ -601,7 +613,17 @@ test('installer stays current-user only and cleans legacy shortcuts through buil
   assert.doesNotMatch(nsh, /HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);
-  assert.doesNotMatch(nsh, /customRemoveFiles|customCheckAppRunning/);
+  // 옛 실행 파일·제거 파일은 제품 이름이 우리 앱일 때만 지우고, 제거기는 포장 목록의 파일만 지운다.
+  assert.match(nsh, /!macro SSAK_READ_PRODUCT_NAME FILE[\s\S]*ProductName[\s\S]*!macro SSAK_DELETE_OLD_EXE_IF_OURS FILE[\s\S]*\$R9 == "\$\{SSAK_PRODUCT_NAME\}"[\s\S]*\$R9 == "\$\{SSAK_LEGACY_PRODUCT_NAME\}"/);
+  assert.doesNotMatch(nsh, /^\s*Delete "\$INSTDIR\\\$\{SSAK_LEGACY_EXE_NAME\}"\s*$/m);
+  assert.doesNotMatch(nsh, /^\s*Delete "\$INSTDIR\\\$\{SSAK_LEGACY_UNINSTALL_NAME\}"\s*$/m);
+  assert.doesNotMatch(nsh, /customCheckAppRunning|RMDir \/r/);
+  assert.ok(hooksText.includes('afterSign') && hooksText.includes('afterPack'));
+  const templatePath = path.join(root, 'node_modules/app-builder-lib/templates/nsis/uninstaller.nsh');
+  if (fs.existsSync(templatePath)) {
+    const template = fs.readFileSync(templatePath, 'utf8');
+    assert.match(template, /!ifmacrodef customRemoveFiles\s+!insertmacro customRemoveFiles\s+!else[\s\S]*RMDir \/r \$INSTDIR\s+!endif/);
+  }
 });
 
 test('installer packages only the FFmpeg binaries and licence it needs', () => {

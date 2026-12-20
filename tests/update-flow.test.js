@@ -33,7 +33,7 @@ function setup(t, { busy = null, exits = false } = {}) {
   const spawned = [];
   const sent = [];
   let quits = 0;
-  const ctx = { served, spawned, sent, busy, exits, installDir, dir, get quits() { return quits; } };
+  const ctx = { served, spawned, sent, busy, exits, exitCode: 1, installDir, dir, get quits() { return quits; } };
   ctx.options = {
     product, current: '1.0.0', root: path.join(dir, 'updates'), execPath: path.join(installDir, 'app.exe'), installed: true,
     busyReason: () => ctx.busy,
@@ -51,7 +51,7 @@ function setup(t, { busy = null, exits = false } = {}) {
         spawned.push({ file, args });
         const child = new EventEmitter();
         child.unref = () => {};
-        setImmediate(() => { child.emit('spawn'); if (ctx.exits) setImmediate(() => child.emit('exit', 1)); });
+        setImmediate(() => { child.emit('spawn'); if (ctx.exits) setImmediate(() => child.emit('exit', ctx.exitCode)); });
         return child;
       },
       confirmMs: 30,
@@ -133,6 +133,18 @@ test('조용한 설치가 바로 끝나 버리면 알리고, 받아 둔 파일�
   assert.deepEqual(again, { ok: true, version: '2.0.0' });
   assert.equal(c.spawned.length, 2);
   assert.equal(c.quits, 1);
+});
+
+test('설치기가 기존 설치 폴더 보호로 멈추면(87) 페이지 안내로 바꾸고 다시 설치를 권하지 않는다', async (t) => {
+  const c = setup(t, { exits: true });
+  c.exitCode = 87;
+  const failed = await c.flow.updateNow('2.0.0');
+  assert.equal(failed.ok, false);
+  assert.equal(failed.code, 'install_blocked');
+  assert.equal(failed.fallback, true);
+  assert.equal(failed.canReinstall, false);
+  assert.match(failed.message, /기존 설치 폴더의 파일을 보호/);
+  assert.equal(c.quits, 0);
 });
 
 test('다음 시작: 완료 표시가 지금 버전과 같으면 done, 아니면 unfinished', async (t) => {

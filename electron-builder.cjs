@@ -46,6 +46,8 @@ module.exports = {
       to: 'LICENSES',
     },
   ],
+  afterPack: 'scripts/build-hooks.js',
+  afterSign: 'scripts/build-hooks.js',
   win: {
     target: 'nsis',
     icon: 'resources/brand/app.ico',

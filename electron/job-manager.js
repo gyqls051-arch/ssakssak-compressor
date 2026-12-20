@@ -47,6 +47,7 @@ class TranscodeManager {
     measureDurationImpl = measureDuration,
     tempRegistry = null,
     fsModule = fs,
+    installDir = null,
   }) {
     this.getBinaries = getBinaries;
     this.getEncoders = getEncoders;
@@ -58,6 +59,7 @@ class TranscodeManager {
     this.measureDurationImpl = measureDurationImpl;
     this.tempRegistry = tempRegistry;
     this.fsModule = fsModule;
+    this.installDir = installDir;
 
     this.activeTask = null;
   }
@@ -108,6 +110,7 @@ class TranscodeManager {
         inputCanonical: canonicalInput,
         approvedOutputDirs: this.approvedOutputDirs,
         fsModule: this.fsModule,
+        installDir: this.installDir,
       });
     } catch (err) {
       return {

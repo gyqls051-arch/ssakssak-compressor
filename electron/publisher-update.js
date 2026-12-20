@@ -64,6 +64,7 @@ const FRIENDLY = {
   unsafe_install: '업데이트 폴더를 안전하게 확인하지 못했어요.',
   save_failed: '설정을 저장하지 못해서 업데이트를 멈췄어요. 앱은 그대로 켜 두었어요.',
   launch: '설치 프로그램을 시작하지 못했어요.',
+  install_blocked: '기존 설치 폴더의 파일을 보호하기 위해 자동 업데이트를 멈췄어요. 설치 폴더의 파일을 먼저 다른 위치에 복사한 뒤 공식 배포 페이지에서 새로 설치해 주세요.',
   unknown: '업데이트를 마치지 못했어요.'
 }
 
@@ -661,7 +662,8 @@ class PublisherUpdater {
         }, this.deps.confirmMs === undefined ? LAUNCH_CONFIRM_MS : this.deps.confirmMs)
         const onExit = (code) => {
           clearTimeout(timer)
-          reject(new UpdateError('launch', `Installer exited at once with ${code}`))
+          const blocked = code === 87 || code === 5
+          reject(new UpdateError(blocked ? 'install_blocked' : 'launch', `Installer exited at once with ${code}`))
         }
         child.once('exit', onExit)
       })

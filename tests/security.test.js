@@ -173,6 +173,59 @@ test('validateOutputDir allows original folder or dialog-approved folder and rej
   }
 });
 
+test('validateOutputDir rejects the install folder and the per-user Programs folder even when selected', () => {
+  const mockFs = {
+    lstatSync: () => ({ isSymbolicLink: () => false, isDirectory: () => true }),
+    realpathSync: (p) => p,
+  };
+  const env = { LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' };
+  for (const outputDir of [
+    'C:\\Users\\tester\\AppData\\Local\\Programs',
+    'C:\\Users\\tester\\AppData\\Local\\Programs\\ssakssak-video-compressor',
+    'C:\\Users\\tester\\AppData\\Local\\Programs\\ssakssak-video-compressor\\out',
+    'C:\\Custom\\Apps\\Compressor',
+    'C:\\Custom\\Apps\\Compressor\\output',
+  ]) {
+    assert.throws(
+      () => validateOutputDir({
+        outputDir,
+        inputCanonical: 'C:\\Users\\tester\\Videos\\clip.mp4',
+        approvedOutputDirs: new Set([outputDir]),
+        fsModule: mockFs,
+        platform: 'win32',
+        env,
+        installDir: 'C:\\Custom\\Apps\\Compressor',
+      }),
+      /앱 설치 폴더나 프로그램 설치 폴더에는 저장할 수 없습니다/,
+      outputDir,
+    );
+  }
+  assert.equal(
+    validateOutputDir({
+      outputDir: 'C:\\Users\\tester\\Videos',
+      inputCanonical: 'C:\\Users\\tester\\Videos\\clip.mp4',
+      fsModule: mockFs,
+      platform: 'win32',
+      env,
+      installDir: 'C:\\Custom\\Apps\\Compressor',
+    }),
+    'C:\\Users\\tester\\Videos',
+  );
+  // A folder whose name only starts with the same prefix is not inside it.
+  assert.equal(
+    validateOutputDir({
+      outputDir: 'C:\\Custom\\Apps\\Compressor-output',
+      inputCanonical: 'C:\\Users\\tester\\Videos\\clip.mp4',
+      approvedOutputDirs: new Set(['C:\\Custom\\Apps\\Compressor-output']),
+      fsModule: mockFs,
+      platform: 'win32',
+      env,
+      installDir: 'C:\\Custom\\Apps\\Compressor',
+    }),
+    'C:\\Custom\\Apps\\Compressor-output',
+  );
+});
+
 test('isAllowedExternalUrl enforces strict HTTPS allowlist', () => {
   assert.ok(isAllowedExternalUrl('https://www.offcut.dev/?utm_source=ssakssak_compressor'));
   assert.ok(isAllowedExternalUrl('https://github.com/gyqls051-arch/ssakssak-compressor/releases'));

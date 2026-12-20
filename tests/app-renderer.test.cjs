@@ -577,11 +577,21 @@ test('screen bundles its own font, icons and licence and asks nothing from outsi
   for (const file of [buildConfig.win.icon, buildConfig.nsis.installerSidebar, buildConfig.nsis.installerHeader]) assert.ok(fs.existsSync(path.join(root, file)), file);
 });
 
-test('installer relies on electron-builder default cleanup instead of unverified NSIS macros', () => {
+test('installer stays current-user only and cleans legacy shortcuts through build/installer.nsh', () => {
   const root = path.join(__dirname, '..');
   const buildConfig = require('../electron-builder.cjs');
+  assert.equal(buildConfig.nsis.oneClick, false);
+  assert.equal(buildConfig.nsis.perMachine, false);
+  assert.equal(buildConfig.nsis.allowElevation, false);
+  assert.equal(buildConfig.nsis.allowToChangeInstallationDirectory, false);
   assert.equal(buildConfig.nsis.include, undefined);
-  assert.equal(fs.existsSync(path.join(root, 'build', 'installer.nsh')), false);
+  assert.equal(buildConfig.afterPack, undefined);
+  const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
+  assert.match(nsh, /!macro customInstallMode\s+StrCpy \$isForceCurrentInstall "1"\s+!macroend/);
+  assert.match(nsh, /!macro customInit[\s\S]*HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit/);
+  assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
+  assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);
+  assert.doesNotMatch(nsh, /customRemoveFiles|customCheckAppRunning/);
 });
 
 test('installer packages only the FFmpeg binaries and licence it needs', () => {

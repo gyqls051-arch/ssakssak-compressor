@@ -101,6 +101,7 @@ test('release workflow runs tests, verifies pinned FFmpeg, and publishes version
   assert.match(wf, /npm test/);
   assert.match(wf, /fetch-ffmpeg\.ps1/);
   assert.match(wf, /check-packaged-startup\.cjs/);
+  assert.ok(wf.indexOf('check-packaged-startup.cjs') < wf.indexOf('--publish always'), 'startup check must run before publishing');
   assert.match(wf, /SsakSsak-Compressor-Setup-\$ver\.exe/);
   assert.match(wf, /SHA256SUMS\.txt/);
 });

@@ -551,8 +551,11 @@ function renderStatus() {
   } else if (count.done === total) {
     setText(actionHint, '모두 끝났어요. 영상을 더 넣거나 카드에서 다시 압축할 수 있어요');
   } else {
-    const remaining = queue.filter((q) => q.state === '대기' || q.state === '진행' || q.state === '재시도').length;
-    if (remaining > 0) setText(actionHint, `${name} · 남은 영상 ${remaining}개`);
+    const waiting = queue.filter((q) => q.state === '대기' || q.state === '진행' || q.state === '재시도').length;
+    const retryable = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q) && !['대기', '진행', '재시도'].includes(q.state)).length;
+    if (waiting > 0) setText(actionHint, `${name} · 남은 영상 ${waiting}개`);
+    else if (retryable > 0 && count.missing > 0) setText(actionHint, `${name} · ‘압축 시작’으로 ${retryable}개 다시 압축하거나, 원본을 찾을 수 없는 영상은 파일을 바꿔 주세요`);
+    else if (retryable > 0) setText(actionHint, `${name} · ‘압축 시작’을 누르면 ${retryable}개를 다시 압축해요`);
     else if (count.missing > 0) setText(actionHint, '원본을 찾을 수 없는 영상은 파일을 바꾸거나 목록에서 지워 주세요');
     else setText(actionHint, `${name} · 카드에서 다시 시도할 영상을 골라 주세요`);
   }
@@ -800,6 +803,7 @@ function badgeFor(q, active, pct) {
     if (q.stage === 'verify') return ['확인 중', ''];
     if (q.stage === 'save') return ['저장 중', ''];
     if (q.stage === 'measure') return ['길이 재는 중', ''];
+    if (q.stage === 'retry') return [pct === null ? '2번째로 더 줄이는 중' : `2번째로 더 줄이는 중 ${pct}%`, ''];
     const prefix = q.state === '재시도' ? '다시 압축 중' : '압축 중';
     return [pct === null ? prefix : `${prefix} ${pct}%`, ''];
   }
@@ -1689,7 +1693,7 @@ ssak.onProgress((p) => {
     const stateChanged = curQ.state !== '재시도';
     curQ.state = '재시도';
     curQ.stage = 'retry';
-    curQ.stageMsg = p.message || '목표 용량에 맞춰 한 번 더 압축하고 있어요';
+    curQ.stageMsg = p.message || '목표에 맞춰 2번째로 더 줄이고 있어요';
     curQ.pct = ratioPct;
     if (stateChanged) persistQueue();
   } else if (stage === 'measure' || stage === 'unknown') {

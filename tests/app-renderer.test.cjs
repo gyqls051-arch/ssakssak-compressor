@@ -587,8 +587,9 @@ test('installer stays current-user only and cleans legacy shortcuts through buil
   assert.equal(buildConfig.nsis.include, undefined);
   assert.equal(buildConfig.afterPack, undefined);
   const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
-  assert.match(nsh, /!macro customInstallMode\s+StrCpy \$isForceCurrentInstall "1"\s+!macroend/);
-  assert.match(nsh, /!macro customInit[\s\S]*HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit/);
+  assert.match(nsh, /!macro customInstallMode[\s\S]*?StrCpy \$isForceCurrentInstall "1"[\s\S]*?!macroend/);
+  assert.match(nsh, /!macro customInit[\s\S]*!ifndef SSAK_CUSTOM_INSTALL_MODE_USED[\s\S]*!error[\s\S]*HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*\$\{isForAllUsers\}[\s\S]*\$\{UAC_IsAdmin\}[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser/);
+  assert.doesNotMatch(nsh, /HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);
   assert.doesNotMatch(nsh, /customRemoveFiles|customCheckAppRunning/);
@@ -706,6 +707,67 @@ test('progress bar position and percentage text use the same value without a CSS
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.doesNotMatch(html, /\.bar i \{[^}]*transition/);
   assert.match(html, /\.bar\.indeterminate i/);
+});
+
+test('after a cancel the hint points at the enabled start button for retrying', async () => {
+  let calls = 0;
+  const { document, ssak } = finishedSetup({
+    transcode: async () => {
+      calls++;
+      return calls === 1
+        ? { ok: false, cancelled: true, code: 'ABORTED', cleanupPending: false, cleanupRan: true }
+        : { ok: true, output: 'G:\\media\\a_압축.mp4', outSize: 500, inputSize: 1000 };
+    },
+  });
+  const base = await ssak.presets();
+  ssak.presets = async () => ({ ...base, persistedJobs: [{ path: 'G:\\media\\a.mp4', state: '대기' }] });
+  const api = await boot(document, ssak);
+  await api.runBatch();
+  const [item] = api.getQueue();
+  assert.equal(item.state, '취소');
+  const go = document.querySelector('#go');
+  assert.equal(go.disabled, false);
+  assert.equal(go.textContent, '압축 시작');
+  const hint = document.querySelector('#actionHint').textContent;
+  assert.match(hint, /압축 시작/);
+  assert.doesNotMatch(hint, /카드에서 다시 시도할 영상을 골라/);
+  go.click();
+  await tick(8);
+  assert.equal(calls, 2);
+  assert.equal(item.state, '완료');
+});
+
+test('the automatic second pass is labelled as a second reduction', async () => {
+  let progress = null;
+  let releaseTranscode = null;
+  const document = createDocument();
+  const ssak = {
+    presets: async () => ({
+      presets: [{ key: 'kakao-300mb', label: '카톡', place: '카톡', value: '300MB', description: '' }],
+      encoder: 'libopenh264', ready: true, appVersion: '1.0.5', settings: { presetKey: 'kakao-300mb' }, updatePrefs: {}, persistedJobs: [],
+    }),
+    probe: async () => ({ size: 1000, duration: 10, bitrate: 800 }),
+    assessFit: async () => ({}),
+    transcode: () => new Promise((resolve) => { releaseTranscode = resolve; }),
+    cancel: async () => ({ ok: true }),
+    saveJobs: async () => ({ ok: true, droppedTotal: 0 }),
+    onProgress: (fn) => { progress = fn; },
+  };
+  const api = await boot(document, ssak);
+  api.addFiles(['G:\\media\\movie.mp4']);
+  await tick(4);
+  const [item] = api.getQueue();
+  const batch = api.runBatch();
+  await tick(3);
+  progress({ stage: 'retry', ratio: 0, message: '목표보다 커서 2번째로 더 줄이고 있어요' });
+  assert.equal(item.refs.badge.textContent, '2번째로 더 줄이는 중 0%');
+  assert.match(item.refs.fmeta.children.at(-1).textContent, /목표보다 커서 2번째로 더 줄이고 있어요/);
+  assert.equal(item.refs.barFill.style.transform, 'translateX(-100%)');
+  progress({ stage: 'retry', ratio: 0.4 });
+  assert.equal(item.refs.badge.textContent, '2번째로 더 줄이는 중 40%');
+  assert.equal(item.refs.barFill.style.transform, 'translateX(-60%)');
+  releaseTranscode({ ok: true, output: 'G:\\media\\movie_압축.mp4', outSize: 500, inputSize: 1000, retried: true });
+  await batch;
 });
 
 test('cancel banner reflects whether temp files were really cleaned up', async () => {

@@ -34,6 +34,7 @@ const updateBar = $('#updateBar');
 const updateTitle = $('#updateTitle');
 const updateText = $('#updateText');
 const downloadUpdateBtn = $('#downloadUpdateBtn');
+const downloadUpdateLabel = $('#downloadUpdateLabel');
 const snoozeUpdateBtn = $('#snoozeUpdateBtn');
 const skipUpdateBtn = $('#skipUpdateBtn');
 const closeUpdateBar = $('#closeUpdateBar');
@@ -68,6 +69,14 @@ const openLayers = []; // { el, returnTo, onEscape }: 마지막이 맨 위
 let fitReqSeq = 0;
 let updatePrefsState = { auto_check_enabled: true, snooze_until: null, skipped_version: null };
 let currentUpdateLatestVersion = '';
+// 업데이트 창의 주 단추가 하는 일: page(다운로드 페이지 열기) · inapp(지금 업데이트) · reinstall(다시 설치하기). 주소·파일 경로는 화면이 다루지 않는다.
+let updateMode = 'page';
+let updateBusy = false;
+
+function setUpdateMode(mode) {
+  updateMode = mode;
+  downloadUpdateLabel.textContent = mode === 'inapp' ? '지금 업데이트' : mode === 'reinstall' ? '다시 설치하기' : '새 버전 받기';
+}
 let cancelRequested = false;
 let primaryAction = 'run';
 let lastPersistNotice = { key: '', at: 0 };
@@ -1412,6 +1421,7 @@ function displayUpdateResult(res) {
   updateStatus.hidden = true;
   updateTitle.textContent = isUrgent ? '새 버전으로 바꿔 주세요' : '새 버전이 나왔어요';
   updateText.textContent = text;
+  if (!updateBusy) setUpdateMode(res.inAppUpdate && kind === 'new_version' ? 'inapp' : 'page');
   const canPostpone = !isUrgent && Boolean(currentUpdateLatestVersion);
   snoozeUpdateBtn.hidden = !canPostpone;
   skipUpdateBtn.hidden = !canPostpone;
@@ -1629,7 +1639,57 @@ clearBtn.addEventListener('click', async () => {
 updateBtn.addEventListener('click', () => {
   if (updateBtn.getAttribute('aria-disabled') !== 'true') void handleCheckUpdate();
 });
-downloadUpdateBtn.addEventListener('click', (event) => { if (event.detail > 1) return; ssak.openExternal(latestReleaseUrl); });
+async function runInAppUpdate() {
+  updateBusy = true;
+  downloadUpdateBtn.disabled = true;
+  updateText.textContent = '새 버전을 받는 중이에요… 0%';
+  let res;
+  try {
+    res = updateMode === 'reinstall' ? await ssak.updateReinstall() : await ssak.updateNow(currentUpdateLatestVersion);
+  } catch {
+    res = { ok: false, message: '업데이트를 마치지 못했어요. 다운로드 페이지에서 받아 주세요.', fallback: true };
+  }
+  updateBusy = false;
+  downloadUpdateBtn.disabled = false;
+  if (res && res.ok) {
+    updateText.textContent = '설치 프로그램을 시작했어요. 앱이 잠시 꺼졌다가 새 버전으로 다시 켜져요.';
+    return;
+  }
+  updateText.textContent = (res && res.message) || '업데이트를 마치지 못했어요.';
+  if (res && res.fallback) {
+    updateText.textContent += '\n아래 단추로 다운로드 페이지에서 받을 수 있어요.';
+    setUpdateMode('page');
+  } else if (res && res.canReinstall) {
+    setUpdateMode('reinstall');
+  }
+}
+if (typeof ssak.onUpdateProgress === 'function') {
+  ssak.onUpdateProgress((p) => {
+    if (updateBusy && p && Number.isFinite(p.percent)) updateText.textContent = `새 버전을 받는 중이에요… ${p.percent}%`;
+  });
+}
+if (typeof ssak.onUpdateOutcome === 'function') {
+  ssak.onUpdateOutcome((outcome) => {
+    if (!outcome) return;
+    if (outcome.kind === 'done') {
+      showUpdateStatus(`업데이트했어요. 지금 v${outcome.version} 이에요.`, 'ok');
+    } else if (outcome.kind === 'unfinished') {
+      setUpdateMode(outcome.canReinstall ? 'reinstall' : 'page');
+      updateTitle.textContent = '지난 업데이트를 마치지 못했어요';
+      updateText.textContent = outcome.canReinstall
+        ? '받아 둔 설치 파일로 다시 설치할 수 있어요. 다시 설치하기를 눌러 주세요.'
+        : '다운로드 페이지에서 새 버전을 받아 설치해 주세요.';
+      snoozeUpdateBtn.hidden = true;
+      skipUpdateBtn.hidden = true;
+      if (updateBar.hidden) openLayer(updateBar, downloadUpdateBtn, closeUpdate);
+    }
+  });
+}
+downloadUpdateBtn.addEventListener('click', (event) => {
+  if (event.detail > 1 || updateBusy) return;
+  if (updateMode === 'page') ssak.openExternal(latestReleaseUrl);
+  else void runInAppUpdate();
+});
 openReleaseBtn.addEventListener('click', (event) => { if (event.detail > 1) return; ssak.openExternal(latestReleaseUrl); });
 
 if (autoUpdateCheck) {

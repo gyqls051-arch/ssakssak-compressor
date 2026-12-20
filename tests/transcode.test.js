@@ -157,7 +157,9 @@ test('target size plan lowers resolution, fps, and audio bitrate for long durati
   assert.ok(fit4min.audioKbps <= 64, `unexpected 4min audioKbps ${fit4min.audioKbps}`);
   assert.ok(fit4min.maxWidth <= 854, `unexpected 4min maxWidth ${fit4min.maxWidth}`);
   assert.ok(fit4min.fps <= 30, `unexpected 4min fps ${fit4min.fps}`);
-  assert.match(fit4min.warning || '', /길이가 길어서 화질이 많이 낮아져요/);
+  assert.match(fit4min.warning || '', /영상이 길어서 화질이 많이 낮아져요/);
+  assert.match(fit4min.warning || '', /화면 크기 \d+p 정도/, 'px 숫자 대신 480p 같은 말로 알려야 한다');
+  assert.doesNotMatch(fit4min.warning || '', /px/);
 
   const fit10min = assessTargetFit({ presetKey: 'discord-10mb', durationSec: 600, ...source });
   assert.equal(fit10min.feasible, true);
@@ -165,7 +167,7 @@ test('target size plan lowers resolution, fps, and audio bitrate for long durati
   assert.ok(fit10min.audioKbps <= 48, `unexpected 10min audioKbps ${fit10min.audioKbps}`);
   assert.ok(fit10min.maxWidth <= 480, `unexpected 10min maxWidth ${fit10min.maxWidth}`);
   assert.ok(fit10min.fps <= 12, `unexpected 10min fps ${fit10min.fps}`);
-  assert.match(fit10min.warning || '', /길이가 길어서 화질이 많이 낮아져요/);
+  assert.match(fit10min.warning || '', /영상이 길어서 화질이 많이 낮아져요/);
 
   const fit1min25 = assessTargetFit({ presetKey: 'discord-25mb', durationSec: 60, ...source });
   assert.equal(fit1min25.feasible, true);

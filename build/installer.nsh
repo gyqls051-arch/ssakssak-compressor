@@ -17,7 +17,47 @@
 ; 2) /allusers 요청. 관리자 권한으로 실행했더라도 막지 않고 현재 사용자용으로 설치한다.
 ; 설정·최근 파일은 사용자 데이터 폴더(%APPDATA%)에 있어 남는다.
 ; HKLM 에 InstallLocation 만 남고 앱 목록 항목(UninstallString)이 없으면 막지 않고 현재 사용자로 돌린다.
+; UAC 로 권한을 올려 실행한 설치 파일은 막는다(일반 권한에서 쓸 수 있는 HKCU 의 옛 제거기를 올라간 권한으로 돌리게 되므로).
+; 현재 토큰의 TokenElevationType(정보 종류 18): 1=UAC 꺼짐·기본 Administrator, 2=UAC 로 올라감, 3=일반 실행.
+; 2 일 때만 안내하고 EXIT_CODE 로 끝낸다. 값을 못 읽으면 관리자일 때만 막는다. 옛 제거기를 부르기 전(customInit)에 쓴다.
+!macro SSAK_BLOCK_UAC_ELEVATED EXIT_CODE
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  StrCpy $5 "0"
+  System::Call 'kernel32::GetCurrentProcess() p .r2'
+  System::Call 'advapi32::OpenProcessToken(p r2, i 8, *p .r3) i .r4'
+  ${If} $4 <> 0
+    System::Call 'advapi32::GetTokenInformation(p r3, i 18, *i .r5, i 4, *i .r4) i .r2'
+    ${If} $2 == 0
+      StrCpy $5 "0"
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r3)'
+  ${EndIf}
+  ${If} $5 == "0"
+  ${AndIf} ${UAC_IsAdmin}
+    StrCpy $5 "2"
+  ${EndIf}
+  !ifdef SSAK_ELEV_DEBUG_LOG
+    FileOpen $2 "$TEMP\ssak-elev-log.txt" a
+    FileWrite $2 "elevationType=$5$\r$\n"
+    FileClose $2
+  !endif
+  ${If} $5 == "2"
+    ${IfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND "관리자 권한 없이 설치해 주세요. 설치 파일을 그냥 두 번 누르면 돼요." /SD IDOK
+    ${EndIf}
+    SetErrorLevel ${EXIT_CODE}
+    Quit
+  ${EndIf}
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+!macroend
 !macro customInit
+  !insertmacro SSAK_BLOCK_UAC_ELEVATED ${SSAK_EXIT_PER_MACHINE}
   ReadRegStr $0 HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString
   ${If} $0 != ""
     ${IfNot} ${Silent}

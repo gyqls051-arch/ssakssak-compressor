@@ -179,6 +179,28 @@ function Restore-RegistrySnapshot($Snapshot) {
     }
 }
 
+function Disable-UninstallRegistration($Snapshot) {
+    if ($null -eq $Snapshot) { return }
+    $keys = @()
+    foreach ($entry in $Snapshot) {
+        $keyPath = [string]$entry.path
+        if ($keyPath -match '^Software\\') { $keys += $keyPath }
+    }
+    foreach ($envName in @('SSAK_INSTALL_GUARD_UNINSTALL_KEY', 'SSAK_INSTALL_GUARD_UNINSTALL_KEY_2')) {
+        $kp = [string][Environment]::GetEnvironmentVariable($envName)
+        if ($kp -match '^Software\\' -and ($keys -notcontains $kp)) { $keys += $kp }
+    }
+    foreach ($keyPath in ($keys | Select-Object -Unique)) {
+        $sub = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($keyPath, $true)
+        if ($null -eq $sub) { continue }
+        try {
+            foreach ($name in @('UninstallString', 'QuietUninstallString')) {
+                if (@($sub.GetValueNames()) -contains $name) { $sub.DeleteValue($name, $false) }
+            }
+        } finally { $sub.Dispose() }
+    }
+}
+
 function Find-PendingJournals([string] $Base, [string] $Root) {
     $found = @()
     if (-not [System.IO.Directory]::Exists($Base)) { return $found }
@@ -490,16 +512,22 @@ try {
             }
         }
         if ($conflictList.Count -gt 0) {
-            $conflictLines = @('복구 중 충돌을 감지해 양쪽을 보존했습니다. 현재 파일은 그대로 두었고, 설치 전 원본은 이 백업 폴더의 files 안에 있습니다.', '') + @($conflictList)
+            $conflictLines = @('복구 중 충돌을 감지해 양쪽을 보존했습니다. 현재 파일은 그대로 두었고, 설치 전 원본은 이 백업 폴더의 files 안에 있습니다.',
+                '충돌을 해결하려면 아래 현재 파일을 다른 곳으로 옮기거나 이름을 바꾼 뒤 restore.cmd 를 다시 실행하세요.',
+                '충돌이 남아 있는 동안에는 옛 제거 등록을 되돌리지 않고, 다음 설치도 막힙니다.', '') + @($conflictList)
             [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore-conflicts.txt'), ($conflictLines -join "`r`n") + "`r`n", [System.Text.UTF8Encoding]::new($false))
+            Disable-UninstallRegistration $j.registry
+            $j | Add-Member -NotePropertyName conflicts -NotePropertyValue @($conflictList) -Force
+            $j | Add-Member -NotePropertyName conflictAt -NotePropertyValue ((Get-Date).ToString('o')) -Force
+            Write-JsonFile $journalPath $j
             Write-Output ('RESTORE_CONFLICTS=' + $conflictList.Count)
-        } else {
-            $cf = Join-Path $backupDir 'restore-conflicts.txt'
-            if ([System.IO.File]::Exists($cf)) { [System.IO.File]::Delete($cf) }
+            exit 4
         }
+        $cf = Join-Path $backupDir 'restore-conflicts.txt'
+        if ([System.IO.File]::Exists($cf)) { [System.IO.File]::Delete($cf) }
         Restore-RegistrySnapshot $j.registry
         $j.status = 'restored'
-        $j | Add-Member -NotePropertyName conflicts -NotePropertyValue @($conflictList) -Force
+        $j | Add-Member -NotePropertyName conflicts -NotePropertyValue @() -Force
         $j | Add-Member -NotePropertyName restoredAt -NotePropertyValue ((Get-Date).ToString('o')) -Force
         Write-JsonFile $journalPath $j
         exit 0

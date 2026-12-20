@@ -226,6 +226,7 @@ function Write-JsonFile([string] $Path, $Object) {
     } else { [System.IO.File]::Move($tmp, $Path) }
 }
 
+$activePendingJournal = $null
 try {
     $givenRoot = $env:SSAK_INSTALL_GUARD_ROOT
     if ($Mode -eq 'PrepareTransition') {
@@ -413,6 +414,7 @@ try {
             Write-Error $msg -ErrorAction Continue
             exit 3
         }
+        $activePendingJournal = $j
         if ([string]::IsNullOrWhiteSpace([string]$j.backupDir) -or
             ([System.IO.Path]::GetFullPath([string]$j.backupDir).TrimEnd('\') -ine [System.IO.Path]::GetFullPath($backupDir).TrimEnd('\'))) {
             throw 'The transition journal backup path does not match its folder.'
@@ -465,7 +467,12 @@ try {
                     $conflictList.Add("KEPT linked path instead of restoring: $rel")
                     continue
                 }
-                $currentHash = Get-Sha256Hex $dest
+                $currentHash = ''
+                try { $currentHash = Get-Sha256Hex $dest }
+                catch {
+                    $conflictList.Add("KEPT unreadable/locked current file (read failed: $($_.Exception.Message)): $rel")
+                    continue
+                }
                 if ($currentHash -eq $oldHash) { continue }
                 if ($isUninstallerPath) {
                     $conflictList.Add("KEPT current file at uninstaller path (user edit or unknown origin): $rel")
@@ -500,8 +507,14 @@ try {
                 if (-not [System.IO.File]::Exists($dest)) { continue }
                 $attrs = [System.IO.File]::GetAttributes($dest)
                 if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) { continue }
-                if ((Get-Sha256Hex $dest) -ne ([string]$record.sha256).ToLowerInvariant()) { continue }
-                [System.IO.File]::Delete($dest)
+                $newHashNow = ''
+                try { $newHashNow = Get-Sha256Hex $dest }
+                catch {
+                    $conflictList.Add("KEPT unreadable/locked new package file (read failed: $($_.Exception.Message)): $rel")
+                    continue
+                }
+                if ($newHashNow -ne ([string]$record.sha256).ToLowerInvariant()) { continue }
+                try { [System.IO.File]::Delete($dest) } catch { $conflictList.Add("KEPT new package file because delete failed ($($_.Exception.Message)): $rel") }
             }
         }
         $newUnName = [string]$j.newUninstaller
@@ -589,6 +602,22 @@ try {
     exit 0
 } catch {
     $errText = $_.Exception.Message
+    if ($Mode -eq 'RestoreTransition' -and $activePendingJournal -and ([string]$activePendingJournal.status -eq 'pending')) {
+        try { Disable-UninstallRegistration $activePendingJournal.registry } catch { }
+        if ($backupDir -and [System.IO.Directory]::Exists($backupDir)) {
+            $conflictText = @(
+                '복구를 완료하지 못해 기존 파일과 백업을 보존했습니다. 충돌·읽기 실패를 해결한 뒤 restore.cmd 를 다시 실행하세요.',
+                '해결 전에는 옛 제거 등록을 되돌리지 않고 다음 설치도 막힙니다.',
+                '',
+                ('사유: ' + $errText)
+            ) -join "`r`n"
+            try { [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore-conflicts.txt'), $conflictText + "`r`n", [System.Text.UTF8Encoding]::new($false)) } catch { }
+            try { [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore-error.txt'), $errText + "`n", [System.Text.UTF8Encoding]::new($false)) } catch { }
+        }
+        Write-Output ('RESTORE_CONFLICTS=1')
+        Write-Error $_ -ErrorAction Continue
+        exit 4
+    }
     if ($Mode -eq 'RestoreTransition' -and $backupDir -and [System.IO.Directory]::Exists($backupDir)) {
         try { [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore-error.txt'), $errText + "`n", [System.Text.UTF8Encoding]::new($false)) } catch { }
     }

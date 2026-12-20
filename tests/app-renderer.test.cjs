@@ -589,7 +589,15 @@ test('installer stays current-user only and cleans legacy shortcuts through buil
   const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
   assert.match(nsh, /!macro customInstallMode\s+StrCpy \$isForceCurrentInstall "1"\s+!macroend/);
   assert.match(nsh, /!macro customInit[\s\S]*ReadRegStr \$0 HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*예전에 모든 사용자용으로 설치한 싹싹압축기가 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$\{isForAllUsers\}[\s\S]*이 앱은 지금 사용자용으로만 설치할 수 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser/);
-  assert.doesNotMatch(nsh, /\$\{UAC_IsAdmin\}/);
+  // UAC 로 올라간 실행만 옛 제거기를 부르기 전에 막는다: 토큰 TokenElevationType(18) 값 2. 못 읽으면 관리자일 때만. 토큰 핸들은 닫는다.
+  const elev = nsh.match(/!macro SSAK_BLOCK_UAC_ELEVATED EXIT_CODE[\s\S]*?!macroend/)[0];
+  assert.match(elev, /OpenProcessToken\(p r2, i 8, \*p \.r3\)/);
+  assert.match(elev, /GetTokenInformation\(p r3, i 18, \*i \.r5, i 4,/);
+  assert.match(elev, /CloseHandle\(p r3\)/);
+  assert.match(elev, /\$5 == "0"\s+\$\{AndIf\} \$\{UAC_IsAdmin\}\s+StrCpy \$5 "2"/);
+  assert.match(elev, /\$\{If\} \$5 == "2"[\s\S]*관리자 권한 없이 설치해 주세요\. 설치 파일을 그냥 두 번 누르면 돼요\.[\s\S]*SetErrorLevel \$\{EXIT_CODE\}[\s\S]*Quit/);
+  assert.equal(nsh.replace(elev, '').includes('UAC_IsAdmin'), false);
+  assert.match(nsh, /!macro customInit\s+!insertmacro SSAK_BLOCK_UAC_ELEVATED \$\{SSAK_EXIT_PER_MACHINE\}\s[\s\S]*ReadRegStr \$0 HKLM/);
   assert.doesNotMatch(nsh, /HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);

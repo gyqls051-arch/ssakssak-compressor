@@ -1,0 +1,8 @@
+{
+  "product": "SsakSsakCompressor",
+  "repository": "gyqls051-arch/ssakssak-compressor",
+  "assetName": "SsakSsak-Compressor-Setup.exe",
+  "installMarker": "install-complete.txt",
+  "setupArgs": ["/S", "--updated", "--force-run"],
+  "publicKey": ""
+}

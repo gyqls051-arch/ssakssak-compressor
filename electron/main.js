@@ -14,6 +14,8 @@ const { runFfprobe } = require('./ffprobe');
 const { TranscodeManager, extractProbeMetrics } = require('./job-manager');
 const { TempRegistry } = require('./temp-registry');
 const { checkLatestRelease } = require('./update-policy');
+const { UpdateFlow } = require('./update-flow');
+const UPDATE_PRODUCT = require('./update-product.json');
 const { openReport } = require('./report-link');
 const {
   assertTrustedSender,
@@ -131,6 +133,23 @@ const jobManager = new TranscodeManager({
   },
   approvedOutputDirs,
   producedOutputs,
+});
+
+// 앱 안 업데이트(서명된 목록 방식). 공개키가 비어 있거나 설치본이 아니면 꺼져 있고, 지금처럼 다운로드 페이지를 연다.
+const updateFlow = new UpdateFlow({
+  product: UPDATE_PRODUCT,
+  current: app.getVersion(),
+  root: path.join(app.getPath('userData'), 'updates'),
+  packaged: app.isPackaged,
+  busyReason: () => {
+    if (jobManager.isBusy() || batchRunning) return '압축하는 중에는 업데이트할 수 없어요. 압축이 끝난 뒤에 다시 눌러 주세요.';
+    if (activeProbeControllers.size > 0) return '영상을 살펴보는 중에는 업데이트할 수 없어요. 잠시 뒤에 다시 눌러 주세요.';
+    return null;
+  },
+  quit: () => app.quit(),
+  send: (channel, payload) => {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, payload);
+  },
 });
 
 
@@ -380,7 +399,13 @@ async function performUpdateCheck({ manual = false } = {}) {
   });
   const show = shouldShowUpdateAlert(result, prefs, { manual });
   const notice = formatUpdateNotice(app.getVersion(), result, { prefs: manual ? prefs : null });
-  return { ...result, show, notice, prefs, manual };
+  return { ...result, show, notice, prefs, manual, inAppUpdate: updateFlow.enabled() };
+}
+
+/** 지난 업데이트가 끝났는지(설치 프로그램이 남긴 완료 표시) 화면에 알린다. 시도한 적이 없으면 아무것도 보내지 않는다. */
+function runStartupUpdateOutcome() {
+  const outcome = updateFlow.reconcile();
+  if (outcome.kind !== 'none' && win && !win.isDestroyed()) win.webContents.send('update-outcome', outcome);
 }
 
 async function runStartupUpdateCheck() {
@@ -462,7 +487,10 @@ function createWindow() {
   });
 
   win.webContents.once('did-finish-load', () => {
-    if (!STARTUP_CHECK) void runStartupUpdateCheck();
+    if (!STARTUP_CHECK) {
+      runStartupUpdateOutcome();
+      void runStartupUpdateCheck();
+    }
   });
 
   win.on('resize', scheduleWindowBoundsSave);
@@ -830,6 +858,10 @@ handleTrusted('send-report', () => openReport({
 handleTrusted('check-update', async (_e, payload) => {
   return await performUpdateCheck({ manual: Boolean(payload?.manual) });
 });
+
+handleTrusted('update-now', (_e, expected) => updateFlow.updateNow(expected));
+
+handleTrusted('update-reinstall', () => updateFlow.reinstall());
 
 handleTrusted('get-update-prefs', () => {
   return loadAlertPrefs(updatePrefsFilePath());

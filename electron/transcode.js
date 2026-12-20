@@ -70,6 +70,13 @@ function pickResolutionForBitrate(maxWidth, videoKbps) {
   return Math.min(cap, width);
 }
 
+/** 긴 변(px)을 사용자가 아는 말(480p 같은 화면 크기)로 바꾼다. 16:9 기준 세로 길이다. */
+function resolutionLabel(width) {
+  const w = Number(width);
+  if (!Number.isFinite(w) || w <= 0) return '작은';
+  return `${Math.max(144, Math.round((w * 9) / 16 / 2) * 2)}p`;
+}
+
 function pickFpsForBitrate(videoKbps) {
   if (videoKbps >= 250) return 30;
   if (videoKbps >= 160) return 24;
@@ -641,11 +648,11 @@ function assessTargetFit({
   let warning = null;
   let infoNote = null;
   if (!feasible) {
-    warning = `길이가 길어서 화질이 많이 낮아져요. 영상이 길어 최소 예상 용량(${formatMB(minPossibleBytes)})이 목표(${formatMB(preset.targetBytes)})를 초과할 수 있어요. 영상 길이를 줄이거나 더 큰 프리셋을 권장합니다.`;
+    warning = `영상이 길어서 화질이 많이 낮아져요. 최소 예상 용량(${formatMB(minPossibleBytes)})이 목표(${formatMB(preset.targetBytes)})를 초과할 수 있어요. 영상 길이를 줄이거나 더 큰 프리셋을 권장합니다.`;
   } else if (alreadyUnderTarget) {
     infoNote = `원본(${formatMB(validInputSize)})이 이미 목표 용량(${formatMB(preset.targetBytes)}) 이하예요. 압축 시 원본보다 커지지 않도록 비트레이트를 제한합니다.`;
   } else if (tight) {
-    warning = `길이가 길어서 화질이 많이 낮아져요. 목표 용량(${formatMB(preset.targetBytes)})에 맞추기 위해 낮은 비트레이트(${videoKbps} kbps, 최대 ${maxWidth}px, ${fps}fps)로 압축해요.`;
+    warning = `영상이 길어서 화질이 많이 낮아져요. 목표 용량(${formatMB(preset.targetBytes)})에 맞추기 위해 낮은 비트레이트(${videoKbps} kbps, 화면 크기 ${resolutionLabel(maxWidth)} 정도, ${fps}fps)로 압축해요.`;
   }
 
   return {

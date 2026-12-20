@@ -128,9 +128,20 @@
   Delete "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
   Delete "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0x1000, 0, 0)'
+
+  ; 파일 교체가 모두 끝난 뒤, 앱을 다시 켜기(--force-run) 전에 완료 표시를 남긴다. 앱은 이 표시의 버전이 자기 버전과 같을 때만
+  ; "업데이트했어요"로 보고, 아니면 "다시 설치하기"를 보여 준다. 설치가 중간에 멈추면 이 줄까지 오지 못해 표시가 없거나 옛 버전이다.
+  Delete "$INSTDIR\install-complete.txt"
+  ClearErrors
+  FileOpen $R9 "$INSTDIR\install-complete.txt" w
+  ${IfNot} ${Errors}
+    FileWrite $R9 "${VERSION}"
+    FileClose $R9
+  ${EndIf}
 !macroend
 
 !macro customUnInstall
+  Delete "$INSTDIR\install-complete.txt"
   !insertmacro SSAK_CLEAN_LEGACY_SHORTCUTS
   Delete "$INSTDIR\${SSAK_LEGACY_EXE_NAME}"
   Delete "$INSTDIR\${SSAK_LEGACY_UNINSTALL_NAME}"

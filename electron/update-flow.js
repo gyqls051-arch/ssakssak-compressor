@@ -35,8 +35,10 @@ class UpdateFlow {
     this.quit = quit;
     this.send = send || (() => {});
     this.running = false;
+    /** 설치 프로그램을 띄운 뒤 앱이 닫히기까지의 짧은 틈. 이 사이에는 새 일을 시작하지 않는다. */
+    this.handedOff = false;
     this.lastVersion = null;
-    this.updater = new pu.PublisherUpdater(product, current, root, deps);
+    this.updater = new pu.PublisherUpdater(product, current, root, { installDir: path.dirname(execPath), ...deps });
     this.installed = installed === undefined ? Boolean(packaged) && process.platform === 'win32' && isInstalledLayout(execPath) : installed;
   }
 
@@ -78,7 +80,7 @@ class UpdateFlow {
     return {
       ok: false,
       code: code || 'unknown',
-      message: pu.FRIENDLY[code] || pu.FRIENDLY.unknown,
+      message: error instanceof pu.UpdateError ? error.friendly : pu.FRIENDLY[code] || pu.FRIENDLY.unknown,
       fallback: PAGE_FALLBACK_CODES.has(code),
       canReinstall: this.canReinstall(),
     };
@@ -107,6 +109,7 @@ class UpdateFlow {
       const busyNow = this.busyReason();
       if (busyNow) return { ok: false, code: 'busy', message: busyNow, canReinstall: true };
       await this.updater.launchInstaller(setup, release);
+      this.handedOff = true;
       this.quit();
       return { ok: true, version: release.version };
     } catch (error) {
@@ -128,6 +131,7 @@ class UpdateFlow {
     this.running = true;
     try {
       await this.updater.launchInstaller(pending.setup, pending.release, { resume: true });
+      this.handedOff = true;
       this.quit();
       return { ok: true, version: pending.release.version };
     } catch (error) {

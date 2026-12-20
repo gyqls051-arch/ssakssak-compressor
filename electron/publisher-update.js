@@ -20,16 +20,19 @@
  */
 const nodeCrypto = require('node:crypto')
 const fs = require('node:fs')
+const os = require('node:os')
 const https = require('node:https')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 
 const MANIFEST_LIMIT = 16384
 const MIN_SIZE = 5 * 1024 * 1024
-const MAX_SIZE = 200 * 1024 * 1024
+const MAX_SIZE = 400 * 1024 * 1024
 const MAX_LIFETIME = 366 * 86400
 const DOWNLOAD_SECONDS = 600
 const SPACE_MARGIN = 64 * 1024 * 1024
+const INSTALL_GROWTH = 4 // 새 버전은 지금 설치된 크기보다 1/4 더 클 수 있다고 보고 남긴다
+const INSTALLED_SCAN_LIMIT = 200000
 const LAUNCH_CONFIRM_MS = 2000
 const OFFICIAL_HOSTS = new Set([
   'github.com',
@@ -70,11 +73,46 @@ class UpdateError extends Error {
     this.name = 'UpdateError'
     this.code = Object.hasOwn(FRIENDLY, code) ? code : 'unknown'
     this.detail = detail
+    this.short = null // 저장 공간이 모자랄 때 { drive, bytes }
   }
 
   get friendly() {
+    if (this.short) return `${FRIENDLY[this.code]} ${this.short.drive} 드라이브에 약 ${formatBytes(this.short.bytes)} 더 필요해요. 공간을 비운 뒤 다시 해 주세요.`
     return FRIENDLY[this.code]
   }
+}
+
+/** 더 필요한 크기를 올려서 알아보기 쉽게 적는다(10MB 단위, 1GB 넘으면 GB). */
+function formatBytes(count) {
+  const megabytes = Math.max(10, Math.ceil(count / (10 * 1024 * 1024)) * 10)
+  return megabytes >= 1024 ? `${(megabytes / 1024).toFixed(1)}GB` : `${megabytes}MB`
+}
+
+/** 지금 설치된 폴더의 크기(바이트). 바로가기·연결 폴더는 따라가지 않는다. 모르면 0. */
+function installedSize(target) {
+  let total = 0
+  let count = 0
+  const pending = [target]
+  while (pending.length > 0) {
+    let entries
+    try {
+      entries = fs.readdirSync(pending.pop(), { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (++count > INSTALLED_SCAN_LIMIT) return total
+      if (entry.isSymbolicLink()) continue
+      const full = path.join(entry.parentPath || entry.path, entry.name)
+      try {
+        if (entry.isDirectory()) pending.push(full)
+        else total += fs.lstatSync(full).size
+      } catch {
+        // 읽을 수 없는 것은 센 것으로 치지 않는다
+      }
+    }
+  }
+  return total
 }
 
 // ---------------------------------------------------------------- 목록 형식·서명
@@ -430,20 +468,55 @@ class PublisherUpdater {
     if (isReparse(this.root)) throw new UpdateError('unsafe_install', 'Reparse update cache')
   }
 
-  freeBytes() {
-    if (this.deps.freeSpace) return this.deps.freeSpace(this.root)
+  freeBytes(target) {
+    if (this.deps.freeSpace) return this.deps.freeSpace(target)
+    let probe = target
+    while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe)
     try {
-      const stat = fs.statfsSync(this.root)
+      const stat = fs.statfsSync(probe)
       return stat.bavail * stat.bsize
     } catch {
       return Number.MAX_SAFE_INTEGER
     }
   }
 
+  /**
+   * 받기 전(downloaded=false)과 설치 직전(true)에 저장 공간을 본다. 모자라면 얼마가 더 필요한지 알리고 시작하지 않는다.
+   * 설치 프로그램은 옛 앱을 먼저 지운 뒤 새 앱을 풀기 때문에 중간에 모자라면 앱이 남지 않는다. 드라이브마다 따로 센다:
+   * 받는 폴더(설치 파일 크기, 받은 뒤에는 0), 설치 폴더(새 앱을 푼 크기 ≈ 지금 설치된 크기 + 1/4), 임시 폴더(풀어 놓는 몫 = 설치 파일 크기).
+   * 같은 드라이브면 합치고 여유(SPACE_MARGIN)는 한 번만 얹는다.
+   */
+  ensureSpace(release, downloaded = false) {
+    const installDir = this.deps.installDir || path.dirname(process.execPath)
+    const tempDir = this.deps.tempDir || os.tmpdir()
+    const installed = (this.deps.installedBytes || installedSize)(installDir)
+    const volumeOf = this.deps.volumeOf || ((p) => path.parse(path.resolve(p)).root.toLowerCase())
+    const parts = [
+      [this.root, downloaded ? 0 : release.size],
+      [installDir, installed + Math.ceil(installed / INSTALL_GROWTH)],
+      [tempDir, release.size]
+    ]
+    const needs = new Map()
+    for (const [target, amount] of parts) {
+      if (amount <= 0) continue // 이 드라이브에 새로 쓸 것이 없으면 보지 않는다(받은 뒤의 받는 폴더)
+      const key = volumeOf(target)
+      if (!needs.has(key)) needs.set(key, { target, need: SPACE_MARGIN })
+      needs.get(key).need += amount
+    }
+    for (const { target, need } of needs.values()) {
+      const free = this.freeBytes(target)
+      if (free < need) {
+        const error = new UpdateError('disk_full', `need ${need}, free ${free}`)
+        error.short = { drive: path.parse(path.resolve(target)).root.replace(/[\\/]+$/, '').toUpperCase() || String(target), bytes: need - free }
+        throw error
+      }
+    }
+  }
+
   async download(release, { isCancelled = () => false, onProgress } = {}) {
     this.guardRoot()
     this.pruneCache()
-    if (this.freeBytes() < release.size + SPACE_MARGIN) throw new UpdateError('disk_full', `need ${release.size + SPACE_MARGIN}`)
+    this.ensureSpace(release)
     if (!isOfficialUrl(release.url)) throw new UpdateError('official_url', release.url)
     const directory = fs.mkdtempSync(path.join(this.root, 'verified-'))
     const target = path.join(directory, release.name)
@@ -548,6 +621,7 @@ class PublisherUpdater {
       minimum: this.state().highest,
       now: this.deps.now ? this.deps.now() : undefined
     })
+    this.ensureSpace(verified, true) // 설치 파일은 이미 받아 둔 것이라 설치 폴더·임시 폴더만 본다
     if (isReparse(path.dirname(setup)) || isReparse(this.root)) throw new UpdateError('unsafe_install', 'Reparse update folder')
     await verifyFile(setup, verified)
     const statePath = path.join(this.root, 'state.json')
@@ -605,7 +679,11 @@ module.exports = {
   MANIFEST_LIMIT,
   MIN_SIZE,
   MAX_SIZE,
+  SPACE_MARGIN,
+  INSTALL_GROWTH,
   OFFICIAL_HOSTS,
+  formatBytes,
+  installedSize,
   canonical,
   signManifest,
   verifyManifest,

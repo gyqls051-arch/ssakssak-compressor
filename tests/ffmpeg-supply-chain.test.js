@@ -37,7 +37,7 @@ test('M7: LICENSES/ bundles full GPL-3.0 and LGPL-3.0 texts, THIRD_PARTY_LICENSE
   const doc = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_LICENSES.md'), 'utf8');
   const gpl = fs.readFileSync(path.join(ROOT, 'LICENSES', 'GPL-3.0.txt'), 'utf8');
   const lgpl = fs.readFileSync(path.join(ROOT, 'LICENSES', 'LGPL-3.0.txt'), 'utf8');
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const buildConfig = require('../electron-builder.cjs');
   const gitattrs = fs.readFileSync(path.join(ROOT, '.gitattributes'), 'utf8');
 
   assert.match(gpl, /GNU GENERAL PUBLIC LICENSE/);
@@ -63,8 +63,8 @@ test('M7: LICENSES/ bundles full GPL-3.0 and LGPL-3.0 texts, THIRD_PARTY_LICENSE
   }
   // Installer extraFiles must include LICENSES folder
   assert.ok(
-    pkg.build.extraFiles.some((e) => e === 'LICENSES' || (e && typeof e === 'object' && e.from === 'LICENSES')),
-    'package.json build.extraFiles must bundle LICENSES directory',
+    buildConfig.extraFiles.some((e) => e === 'LICENSES' || (e && typeof e === 'object' && e.from === 'LICENSES')),
+    'electron-builder config extraFiles must bundle LICENSES directory',
   );
   // Minor 6: preserve LF for SHA-256 pinned LICENSE.txt
   assert.match(gitattrs, /resources\/bin\/LICENSE\.txt\s+-text/);
@@ -87,8 +87,8 @@ test('OFFCUT banner is bundled, always static, accessible, aspect-preserving, an
   const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
   assert.doesNotMatch(mainSrc, /promo\.json|get-promo|PROMO_URL/);
 
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.ok(pkg.build.files.includes('assets/**/*'));
+  const buildConfig = require('../electron-builder.cjs');
+  assert.ok(buildConfig.files.includes('assets/**/*'));
 
   const banner = fs.readFileSync(path.join(ROOT, 'assets', 'banner.png'));
   assert.equal(banner.subarray(1, 4).toString('ascii'), 'PNG');
@@ -100,6 +100,7 @@ test('release workflow runs tests, verifies pinned FFmpeg, and publishes version
   const wf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
   assert.match(wf, /npm test/);
   assert.match(wf, /fetch-ffmpeg\.ps1/);
+  assert.match(wf, /check-packaged-startup\.cjs/);
   assert.match(wf, /SsakSsak-Compressor-Setup-\$ver\.exe/);
   assert.match(wf, /SHA256SUMS\.txt/);
 });

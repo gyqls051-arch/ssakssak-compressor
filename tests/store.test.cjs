@@ -67,6 +67,14 @@ test('job persistence sanitizes renderer data and maps active states to interrup
 
   const terminal = normalizeJobsFile({ version: 1, items: [{ ...saved[0], state: '완료' }] });
   assert.equal(terminal.items[0].state, '완료');
+
+  const missing = normalizeJobsFile({ version: 1, items: [{
+    path: 'G:\\media\\gone.mp4',
+    state: '실패',
+    info: { error: true },
+    errorInfo: { title: '원본 영상 파일을 찾을 수 없어요', cause: 'c', next: 'n', raw: 'r', code: 'MISSING_INPUT' },
+  }] });
+  assert.equal(missing.items[0].errorInfo.code, 'MISSING_INPUT');
 });
 
 test('atomic JSON writes replace existing files and leave no temporary files behind', () => {

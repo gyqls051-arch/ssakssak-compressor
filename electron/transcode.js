@@ -688,6 +688,14 @@ function listPresets() {
 
 // ---------- job ----------
 
+// ffmpeg 실패가 입력 읽기 때문인지 출력 쓰기 때문인지 stderr 로 가른다.
+function classifyFfmpegFailurePhase(stderrText) {
+  const text = String(stderrText || '');
+  if (/error opening output|output file|av_interleaved_write_frame|error writing|\.ssak_tmp_/i.test(text)) return 'output';
+  if (/error opening input|input files?|no such file|permission denied|eacces|eperm/i.test(text)) return 'input';
+  return 'transcode';
+}
+
 class TranscodeJob {
   constructor({
     ffmpegBin,
@@ -750,6 +758,8 @@ class TranscodeJob {
     this.stalled = false;
     this.stderrTail = [];
     this.usedEncoder = null;
+    this.cleanupPending = false;
+    this.cleanupRan = false;
     this._openTemps = new Set();
     this._runStarted = false;
     this._probeAbortController = new AbortController();
@@ -841,7 +851,7 @@ class TranscodeJob {
             lastProgressSeconds = seconds;
             advanced = true;
           }
-          const ratio = this.duration > 0 ? Math.min(1, seconds / this.duration) : 0;
+          const ratio = this.duration > 0 ? Math.min(1, seconds / this.duration) : null;
           this.onProgress?.({ seconds, ratio, stage });
         }
         const fm = text.match(/frame=\s*(\d+)/);
@@ -883,6 +893,7 @@ class TranscodeJob {
           const err = createTranscodeError(`ffmpeg exited ${code}\n${tail}`, 'FFMPEG_FAILED', {
             earlyDeath: Date.now() - started < 3000,
           });
+          err.phase = classifyFfmpegFailurePhase(tail);
           finish(reject, err);
         }
       });
@@ -895,7 +906,13 @@ class TranscodeJob {
     let lastErr = null;
     for (const enc of this.encoders) {
       if (this.cancelled) break;
-      const temp = this.temps.create(outDir, this.preset.ext);
+      let temp;
+      try {
+        temp = this.temps.create(outDir, this.preset.ext);
+      } catch (e) {
+        if (e && typeof e === 'object' && !e.phase) e.phase = 'output';
+        throw e;
+      }
       this._openTemps.add(temp);
       try {
         const run = await this._runOnce(enc, temp.path, override, stage);
@@ -956,8 +973,11 @@ class TranscodeJob {
   }
 
   async _discard(temp) {
-    if (!this._openTemps.delete(temp)) return;
-    await this.temps.remove(temp);
+    if (!this._openTemps.delete(temp)) return 'gone';
+    this.cleanupRan = true;
+    const state = await this.temps.remove(temp);
+    if (state !== 'gone' && state !== 'foreign') this.cleanupPending = true;
+    return state;
   }
 
   async _cleanupAll() {
@@ -965,7 +985,11 @@ class TranscodeJob {
   }
 
   cleanupSync() {
-    for (const temp of this._openTemps) this.temps.removeSync(temp);
+    if (this._openTemps.size) this.cleanupRan = true;
+    for (const temp of this._openTemps) {
+      const state = this.temps.removeSync(temp);
+      if (state !== 'gone' && state !== 'foreign') this.cleanupPending = true;
+    }
     this._openTemps.clear();
   }
 
@@ -993,6 +1017,7 @@ class TranscodeJob {
 
       const primaryRun = await this._runWithEncoders(null, 'primary');
       let chosen = primaryRun.temp;
+      this.onProgress?.({ seconds: this.duration, ratio: this.duration > 0 ? 1 : null, stage: 'verify' });
       integrityWarning = await this._checkIntegrity(primaryRun);
       let finalSize = this.fsModule.statSync(chosen.path).size;
 
@@ -1013,7 +1038,7 @@ class TranscodeJob {
         if (retryPlan.canRetry) {
           this.onProgress?.({
             seconds: 0,
-            ratio: 0,
+            ratio: this.duration > 0 ? 0 : null,
             stage: 'retry',
             message: finalSize > this.preset.targetBytes
               ? '목표보다 커서 한 번 더 줄이고 있어요'
@@ -1023,6 +1048,7 @@ class TranscodeJob {
           let retryRun = null;
           try {
             retryRun = await this._runWithEncoders(retryPlan, 'retry');
+            this.onProgress?.({ seconds: this.duration, ratio: this.duration > 0 ? 1 : null, stage: 'verify' });
             const retryWarning = await this._checkIntegrity(retryRun);
             const retrySize = this.fsModule.statSync(retryRun.temp.path).size;
             if (retrySize < finalSize) {
@@ -1050,6 +1076,7 @@ class TranscodeJob {
       if (['foreign', 'gone'].includes(this.temps.inspect(chosen))) {
         throw createTranscodeError('저장 중이던 임시 파일이 다른 프로그램에 의해 바뀌거나 지워졌습니다. 다시 시도해 주세요.', 'TEMP_REPLACED');
       }
+      this.onProgress?.({ seconds: this.duration, ratio: this.duration > 0 ? 1 : null, stage: 'save' });
       const committedOutput = await commitOutputWithoutOverwrite(chosen.path, this.output, { fsModule: this.fsModule });
       this.output = committedOutput;
       await this._discard(chosen);

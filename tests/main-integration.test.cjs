@@ -179,7 +179,7 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     await settleMain();
 
     assert.equal(shellState.menu, null, '기본 영문 메뉴가 남지 않는다');
-    assert.equal(shellState.appId, require('../package.json').build.appId);
+    assert.equal(shellState.appId, require('../electron/app-info.json').appId);
 
     const analysisInput = path.join(mediaDir, 'analysis-target.mp4');
     fs.writeFileSync(analysisInput, Buffer.alloc(2048));

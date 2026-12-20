@@ -240,6 +240,100 @@ test('missing duration is measured before encoding so progress works for every p
   }
 });
 
+test('missing probe info or a zero measured duration still measures and reports indeterminate progress', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-measure-unknown-'));
+  try {
+    const input = path.join(dir, 'recording.webm');
+    fs.writeFileSync(input, Buffer.alloc(2048));
+    const scenarios = [
+      { label: 'probe failed', probe: async () => { throw new Error('probe failed'); }, measure: 12, expected: 12 },
+      { label: 'measure returned zero', probe: async () => ({ format: { duration: '0', bit_rate: '0', size: '2048' }, streams: [] }), measure: 0, expected: 0 },
+    ];
+    for (const scenario of scenarios) {
+      const progress = [];
+      let measureCalls = 0;
+      let seenDuration = null;
+      const manager = new TranscodeManager({
+        getBinaries: () => ({ ffmpegBin: 'fake-ffmpeg', ffprobeBin: 'fake-ffprobe' }),
+        getEncoders: async () => ['libopenh264'],
+        runFfprobeImpl: scenario.probe,
+        measureDurationImpl: async () => { measureCalls++; return scenario.measure; },
+        TranscodeJobClass: class FakeJob {
+          constructor({ output, duration }) {
+            this.output = output;
+            seenDuration = duration;
+          }
+          async run() {
+            fs.writeFileSync(this.output, Buffer.alloc(1024));
+            return { ok: true, cancelled: false, output: this.output, outSize: 1024 };
+          }
+          cancel() {}
+          cleanupSync() {}
+        },
+      });
+      const res = await manager.transcode({ input, presetKey: 'web-720p' }, { onProgress: (p) => progress.push(p) });
+      assert.equal(res.ok, true, scenario.label);
+      assert.equal(measureCalls, 1, scenario.label);
+      assert.equal(seenDuration, scenario.expected, scenario.label);
+      assert.ok(progress.some((p) => p.stage === 'measure' && p.ratio === null), scenario.label);
+      if (scenario.expected === 0) {
+        assert.ok(progress.some((p) => p.stage === 'unknown' && p.ratio === null), scenario.label);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cancel reports temp cleanup that could not finish and keeps the file for the next sweep', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-cleanup-pending-'));
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    let tempPath = '';
+    const registry = {
+      create: (outDir, ext) => {
+        tempPath = path.join(outDir, `.ssak_tmp_77702_aaaaaaaaaaaa${ext}`);
+        fs.writeFileSync(tempPath, 'partial');
+        return { path: tempPath, id: '1:1' };
+      },
+      inspect: () => 'own',
+      remove: async () => 'busy',
+      removeSync: () => 'busy',
+    };
+    const spawnImpl = () => {
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.pid = 77702;
+      proc.exitCode = null;
+      proc.signalCode = null;
+      proc.kill = () => setImmediate(() => proc.emit('close', null));
+      return proc;
+    };
+    const manager = new TranscodeManager({
+      getBinaries: () => ({ ffmpegBin: 'fake-ffmpeg', ffprobeBin: 'fake-ffprobe' }),
+      getEncoders: async () => ['libopenh264'],
+      runFfprobeImpl: async () => ({ format: { duration: '30', bit_rate: '2000000', size: '4096' }, streams: [] }),
+      tempRegistry: registry,
+      TranscodeJobClass: class PendingCleanupJob extends TranscodeJob {
+        constructor(opts) { super({ ...opts, spawnImpl }); }
+      },
+    });
+    const runPromise = manager.transcode({ input, presetKey: 'web-720p' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await manager.cancelAndWait(3000);
+    const res = await runPromise;
+    assert.equal(res.ok, false);
+    assert.equal(res.cancelled, true);
+    assert.equal(res.cleanupPending, true);
+    assert.equal(res.cleanupRan, true);
+    assert.equal(fs.existsSync(tempPath), true, 'cleanup failure must not delete or hide the leftover file');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('M5: failing file named "출장취소.mp4" returns structured failure (cancelled=false), NOT user cancellation', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-m5-name-'));
   try {

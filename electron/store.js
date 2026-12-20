@@ -141,9 +141,17 @@ function sanitizeErrorInfo(raw) {
   const next = cleanString(raw.next, 400);
   const rawLog = cleanString(raw.raw, 8000);
   if (!title && !cause && !next && !rawLog) return null;
+  const code = cleanString(raw.code, 40);
   const expected = finiteNumber(raw.lengths?.expected, 0);
   const actual = finiteNumber(raw.lengths?.actual, 0);
-  return { title, cause, next, raw: rawLog, ...(expected && actual ? { lengths: { expected, actual } } : {}) };
+  return {
+    title,
+    cause,
+    next,
+    raw: rawLog,
+    ...(code ? { code } : {}),
+    ...(expected && actual ? { lengths: { expected, actual } } : {}),
+  };
 }
 
 function validPathString(value) {

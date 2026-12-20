@@ -1,0 +1,9 @@
+{
+  "appId": "com.ssakkimchi.compressor",
+  "productName": "싹싹압축기",
+  "publish": {
+    "provider": "github",
+    "owner": "gyqls051-arch",
+    "repo": "ssakssak-compressor"
+  }
+}

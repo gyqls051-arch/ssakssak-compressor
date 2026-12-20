@@ -8,85 +8,14 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.cjs tests/*.test.js",
-    "build": "electron-builder"
+    "build": "electron-builder && node scripts/check-packaged-startup.cjs",
+    "check:packaged": "node scripts/check-packaged-startup.cjs"
   },
   "devDependencies": {
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.0.12"
   },
-  "build": {
-    "appId": "com.ssakkimchi.compressor",
-    "productName": "싹싹압축기",
-    "copyright": "Copyright (c) 2026 싹싹김치",
-    "directories": {
-      "output": "release"
-    },
-    "files": [
-      "index.html",
-      "app.js",
-      "assets/**/*",
-      "electron/**/*",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/bin",
-        "to": "bin",
-        "filter": [
-          "ffmpeg.exe",
-          "ffprobe.exe",
-          "LICENSE.txt"
-        ]
-      },
-      {
-        "from": "resources/brand",
-        "to": "brand",
-        "filter": [
-          "app.ico",
-          "app.png",
-          "LUCIDE-LICENSE.txt"
-        ]
-      }
-    ],
-    "extraFiles": [
-      "LICENSE",
-      "THIRD_PARTY_LICENSES.md",
-      {
-        "from": "LICENSES",
-        "to": "LICENSES"
-      }
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "resources/brand/app.ico",
-      "executableName": "싹싹압축기"
-    },
-    "nsis": {
-      "oneClick": false,
-      "include": "build/installer.nsh",
-      "allowToChangeInstallationDirectory": true,
-      "artifactName": "SsakSsak-Compressor-Setup.${ext}",
-      "installerIcon": "resources/brand/app.ico",
-      "uninstallerIcon": "resources/brand/app.ico",
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "installerHeaderIcon": "resources/brand/app.ico",
-      "installerSidebar": "resources/installer/sidebar.bmp",
-      "uninstallerSidebar": "resources/installer/sidebar.bmp",
-      "installerHeader": "resources/installer/header.bmp",
-      "installerLanguages": [
-        "ko_KR"
-      ],
-      "language": "1042",
-      "shortcutName": "싹싹압축기"
-    },
-    "publish": {
-      "provider": "github",
-      "owner": "gyqls051-arch",
-      "repo": "ssakssak-compressor"
-    }
-  },
   "allowScripts": {
-    "electron@45.7.0": true
+    "electron@45.8.2": true
   }
 }

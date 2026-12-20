@@ -5,7 +5,7 @@
 | 구성 요소 | 라이선스 | 비고 |
 |---|---|---|
 | [FFmpeg](https://ffmpeg.org) (`ffmpeg.exe`, `ffprobe.exe`) | **LGPL-3.0-only** (FFmpeg 원본 LGPL-2.1-or-later + `--enable-version3`) | FFmpeg-Builds `win64-lgpl` 고정 빌드 (`LICENSES/LGPL-3.0.txt`, `LICENSES/GPL-3.0.txt`, `resources/bin/LICENSE.txt` 전문 동봉) |
-| [Electron](https://www.electronjs.org) | MIT | © OpenJS Foundation |
+| [Electron](https://www.electronjs.org) 45.8.2 (Chromium 156.0.8078.159) | MIT | © OpenJS Foundation |
 | [Pretendard](https://github.com/orioncactus/pretendard) 1.3.9 | SIL Open Font License 1.1 | © Kil Hyung-jin. 화면 글꼴 (`LICENSES/Pretendard-OFL.txt` 전문 동봉) |
 | [Lucide Icons](https://lucide.dev) | ISC | 일부 벡터 노드 참고 (`resources/brand/LUCIDE-LICENSE.txt` 동봉) |
 

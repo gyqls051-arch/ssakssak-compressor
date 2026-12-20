@@ -83,19 +83,41 @@ class TranscodeManager {
     }
 
     const { input, presetKey, outputDir } = payload;
-    const canonicalInput = validateMediaInputPath(input, { fsModule: this.fsModule });
+    let canonicalInput;
+    try {
+      canonicalInput = validateMediaInputPath(input, { fsModule: this.fsModule });
+    } catch (err) {
+      return {
+        ok: false,
+        cancelled: false,
+        code: err?.code || 'INVALID_INPUT',
+        phase: 'input',
+        message: err?.message || String(err),
+      };
+    }
 
     const preset = listPresets().find((p) => p.key === presetKey);
     if (!preset) {
       throw Object.assign(new Error('알 수 없는 프리셋입니다'), { code: 'UNKNOWN_PRESET' });
     }
 
-    const canonicalOutDir = validateOutputDir({
-      outputDir,
-      inputCanonical: canonicalInput,
-      approvedOutputDirs: this.approvedOutputDirs,
-      fsModule: this.fsModule,
-    });
+    let canonicalOutDir;
+    try {
+      canonicalOutDir = validateOutputDir({
+        outputDir,
+        inputCanonical: canonicalInput,
+        approvedOutputDirs: this.approvedOutputDirs,
+        fsModule: this.fsModule,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        cancelled: false,
+        code: err?.code || 'INVALID_OUTPUT_DIR',
+        phase: 'output',
+        message: err?.message || String(err),
+      };
+    }
 
     const abortController = new AbortController();
     let resolveDone;
@@ -136,14 +158,20 @@ class TranscodeManager {
       }
 
       const metrics = extractProbeMetrics(info, canonicalInput, this.fsModule);
-      // 길이가 적혀 있지 않으면 크기 맞춤이든 진행률이든 먼저 잰다.
-      if (info && (!metrics.duration || (preset.needsInputBitrate && !metrics.inputBitrate))) {
-        onProgress?.({ seconds: 0, ratio: 0, stage: 'measure', message: '길이가 적혀 있지 않아 직접 재고 있어요' });
+      // 길이를 모를 때(재분석 실패로 info 가 없거나 길이가 0 포함)와 비트레이트가 필요할 때 먼저 잰다.
+      if (!metrics.duration || (preset.needsInputBitrate && !metrics.inputBitrate)) {
+        onProgress?.({ seconds: 0, ratio: null, stage: 'measure', message: '영상 길이를 재고 있어요' });
         if (!metrics.duration) {
           metrics.duration = await this.measureDurationImpl(ffmpegBin, canonicalInput, { signal: abortController.signal });
         }
         if (!metrics.inputBitrate && metrics.duration > 0) {
           metrics.inputBitrate = Math.round((metrics.inputSize * 8) / metrics.duration);
+        }
+        if (task.cancelled || abortController.signal.aborted) {
+          return { ok: false, cancelled: true, code: 'ABORTED', message: '사용자에 의해 취소됨' };
+        }
+        if (!metrics.duration) {
+          onProgress?.({ seconds: 0, ratio: null, stage: 'unknown', message: '영상 길이를 알 수 없어 진행률 없이 압축해요' });
         }
       }
       const base = path.basename(canonicalInput).replace(/\.[^.]+$/, '');
@@ -180,7 +208,14 @@ class TranscodeManager {
       if (task.cancelled || abortController.signal.aborted) {
         job.cancel();
         await job._cleanupAll();
-        return { ok: false, cancelled: true, code: 'ABORTED', message: '사용자에 의해 취소됨' };
+        return {
+          ok: false,
+          cancelled: true,
+          code: 'ABORTED',
+          message: '사용자에 의해 취소됨',
+          cleanupPending: job.cleanupPending === true,
+          cleanupRan: job.cleanupRan === true,
+        };
       }
 
       const result = await job.run();
@@ -193,13 +228,19 @@ class TranscodeManager {
           cancelled: true,
           code: 'ABORTED',
           message: '사용자에 의해 취소됨',
+          cleanupPending: task.job?.cleanupPending === true,
+          cleanupRan: task.job?.cleanupRan === true,
         };
       }
+      const outputFsCodes = ['EACCES', 'EPERM', 'EROFS', 'ENOSPC'];
       return {
         ok: false,
         cancelled: false,
         code: err?.code || 'TRANSCODE_FAILED',
+        phase: err?.phase || (outputFsCodes.includes(err?.code) ? 'output' : 'transcode'),
         message: err?.message || String(err),
+        cleanupPending: task.job?.cleanupPending === true,
+        cleanupRan: task.job?.cleanupRan === true,
         ...(err?.code === 'INPUT_TRUNCATED' ? { expected: err.expected, actual: err.actual } : {}),
       };
     } finally {

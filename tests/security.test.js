@@ -108,6 +108,26 @@ test('validateMediaInputPath enforces regular media files and rejects symlinks/d
   }
 });
 
+test('permission failures keep their error code and say which side could not be read or written', () => {
+  const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+  const mockFs = { lstatSync: () => { throw denied; }, realpathSync: () => '' };
+  assert.throws(
+    () => validateMediaInputPath('G:\\media\\a.mp4', { fsModule: mockFs, platform: 'win32' }),
+    (err) => err.code === 'EACCES' && /입력 파일을 읽을 권한이 없습니다/.test(err.message),
+  );
+  assert.throws(
+    () => validateOutputDir({ outputDir: 'G:\\media', inputCanonical: 'G:\\media\\a.mp4', fsModule: mockFs, platform: 'win32' }),
+    (err) => err.code === 'EACCES' && /출력 폴더에 접근할 권한이 없습니다/.test(err.message),
+  );
+
+  const missing = Object.assign(new Error('missing'), { code: 'ENOENT' });
+  const missingFs = { lstatSync: () => { throw missing; }, realpathSync: () => '' };
+  assert.throws(
+    () => validateMediaInputPath('G:\\media\\a.mp4', { fsModule: missingFs, platform: 'win32' }),
+    (err) => err.code === 'ENOENT' && /찾을 수 없습니다/.test(err.message),
+  );
+});
+
 test('validateOutputDir allows original folder or dialog-approved folder and rejects system/unapproved dirs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-sec-out-'));
   const other = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-sec-other-'));

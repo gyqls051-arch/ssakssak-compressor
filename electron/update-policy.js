@@ -1,10 +1,10 @@
 'use strict';
 const { readLimitedJson } = require('./security');
 const { plainText } = require('./update-alerts');
-const APP_PACKAGE = require('../package.json');
+const APP_INFO = require('./app-info.json');
 
-const OFFICIAL_OWNER = APP_PACKAGE.build.publish.owner;
-const DEFAULT_REPO = APP_PACKAGE.build.publish.repo;
+const OFFICIAL_OWNER = APP_INFO.publish.owner;
+const DEFAULT_REPO = APP_INFO.publish.repo;
 const MAX_VERSION_RESPONSE_BYTES = 10_000;
 const UPDATE_CHECK_TIMEOUT_MS = 4_000;
 

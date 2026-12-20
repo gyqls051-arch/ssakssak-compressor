@@ -227,10 +227,12 @@ test('renderer cancel during analysis stops before transcode and persistence tru
   await runPromise;
 
   const item = api.getQueue()[0];
-  assert.equal(item.state, '취소');
-  assert.equal(item.outMsg, '압축이 중단되었어요');
+  assert.equal(item.state, '대기');
+  assert.equal(item.outMsg, '');
   assert.equal(transcodeCalls, 0);
   assert.equal(api.isRunning(), false);
+  assert.match(document.querySelector('#summaryText').textContent, /압축 작업을 중단했어요/);
+  assert.equal(document.querySelector('#actionHint').textContent.includes('남은 영상'), true);
 
   saveJobsResult = {
     ok: true,
@@ -561,42 +563,216 @@ test('screen bundles its own font, icons and licence and asks nothing from outsi
   assert.match(html, /PretendardVariable\.woff2/);
   assert.match(fs.readFileSync(path.join(root, 'LICENSES', 'Pretendard-OFL.txt'), 'utf8'), /SIL OPEN FONT LICENSE/i);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const buildConfig = require('../electron-builder.cjs');
+  const appInfo = require('../electron/app-info.json');
   // 설치 ID 와 설정 폴더 이름이 바뀌면 기존 사용자의 설치와 설정이 끊긴다.
-  assert.equal(pkg.build.appId, 'com.ssakkimchi.compressor');
+  assert.equal(buildConfig.appId, 'com.ssakkimchi.compressor');
+  assert.equal(appInfo.appId, buildConfig.appId);
   assert.equal(pkg.name, 'ssakssak-video-compressor');
-  assert.equal(pkg.build.nsis.shortcutName, '싹싹압축기');
-  assert.equal(pkg.build.productName, '싹싹압축기');
-  // 실행 파일 이름도 화면과 같은 이름을 쓴다. 옛 이름은 설치 관리자가 정리한다.
-  assert.equal(pkg.build.win.executableName, '싹싹압축기');
+  assert.equal(buildConfig.nsis.shortcutName, '싹싹압축기');
+  assert.equal(buildConfig.productName, '싹싹압축기');
+  // 실행 파일 이름도 화면과 같은 이름을 쓴다. 옛 이름은 기본 제거기가 정리한다.
+  assert.equal(buildConfig.win.executableName, '싹싹압축기');
   assert.match(html, /<title>싹싹압축기<\/title>/);
-  for (const file of [pkg.build.win.icon, pkg.build.nsis.installerSidebar, pkg.build.nsis.installerHeader]) assert.ok(fs.existsSync(path.join(root, file)), file);
+  for (const file of [buildConfig.win.icon, buildConfig.nsis.installerSidebar, buildConfig.nsis.installerHeader]) assert.ok(fs.existsSync(path.join(root, file)), file);
 });
 
-test('installer cleans up the old executable and shortcuts only when they belong to this app', () => {
+test('installer relies on electron-builder default cleanup instead of unverified NSIS macros', () => {
   const root = path.join(__dirname, '..');
-  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.build.nsis.include, 'build/installer.nsh');
-  const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
-  assert.match(nsh, /!macro customInstall/);
-  assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
-  assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);
-  // 바로가기는 실제 대상 경로를 읽어 비교한 뒤에만 지운다.
-  assert.match(nsh, /ssakLinkPointsTo/);
-  assert.match(nsh, /WinShell::UninstShortcut/);
-  // 옛 실행 파일은 파일 속성의 제품 이름이 우리 앱일 때만 지운다.
-  assert.match(nsh, /VerQueryValueW/);
-  assert.match(nsh, /SSAK_LEGACY_PRODUCT_NAME/);
-  assert.match(nsh, /SSAK_CURRENT_PRODUCT_NAME/);
-  assert.match(nsh, /ssakDeleteOldExeIfOurs/);
+  const buildConfig = require('../electron-builder.cjs');
+  assert.equal(buildConfig.nsis.include, undefined);
+  assert.equal(fs.existsSync(path.join(root, 'build', 'installer.nsh')), false);
 });
 
 test('installer packages only the FFmpeg binaries and licence it needs', () => {
   const root = path.join(__dirname, '..');
-  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  const bin = pkg.build.extraResources.find((entry) => entry && entry.from === 'resources/bin');
+  const buildConfig = require('../electron-builder.cjs');
+  const bin = buildConfig.extraResources.find((entry) => entry && entry.from === 'resources/bin');
   assert.ok(bin);
   assert.deepEqual(bin.filter, ['ffmpeg.exe', 'ffprobe.exe', 'LICENSE.txt']);
   assert.equal(bin.filter.includes('ffmpeg-provenance.json'), false);
+});
+
+test('permission failures are explained at the step where they happened', async () => {
+  const probeCase = finishedSetup({ transcode: async () => ({ ok: true }) });
+  probeCase.ssak.probe = async () => {
+    throw new Error("Error invoking remote method 'probe': Error: 입력 파일을 읽을 권한이 없습니다 (EACCES)");
+  };
+  const probeApi = await boot(probeCase.document, probeCase.ssak);
+  await probeApi.runBatch();
+  assert.equal(probeApi.getQueue()[0].errorInfo.title, '원본 영상 파일을 읽을 권한이 없어요');
+
+  const inputCase = finishedSetup({
+    transcode: async () => ({ ok: false, code: 'EACCES', phase: 'input', message: '입력 파일을 읽을 권한이 없습니다 (EACCES)' }),
+  });
+  const inputApi = await boot(inputCase.document, inputCase.ssak);
+  await inputApi.runBatch();
+  assert.equal(inputApi.getQueue()[0].errorInfo.title, '원본 영상 파일을 읽을 권한이 없어요');
+
+  const outputCase = finishedSetup({
+    transcode: async () => ({ ok: false, code: 'FFMPEG_FAILED', phase: 'output', message: 'ffmpeg exited 1\nError opening output file G:\\media\\.ssak_tmp_1_x.mp4: Permission denied' }),
+  });
+  const outputApi = await boot(outputCase.document, outputCase.ssak);
+  await outputApi.runBatch();
+  assert.equal(outputApi.getQueue()[0].errorInfo.title, '출력 폴더에 저장할 권한이 없어요');
+
+  const missingOut = finishedSetup({
+    transcode: async () => ({ ok: false, code: 'ENOENT', phase: 'output', message: '출력 폴더를 찾을 수 없습니다' }),
+  });
+  const missingOutApi = await boot(missingOut.document, missingOut.ssak);
+  await missingOutApi.runBatch();
+  assert.equal(missingOutApi.getQueue()[0].errorInfo.title, '출력 폴더를 찾을 수 없어요');
+});
+
+test('unknown duration shows indeterminate progress and save/verify stages get their own state', async () => {
+  let progress = null;
+  let releaseTranscode = null;
+  const document = createDocument();
+  const ssak = {
+    presets: async () => ({
+      presets: [{ key: 'web-720p', label: '웹', place: '웹', value: '720p', description: '' }],
+      encoder: 'libopenh264', ready: true, appVersion: '1.0.5', settings: { presetKey: 'web-720p' }, updatePrefs: {}, persistedJobs: [],
+    }),
+    probe: async () => ({ size: 1000, duration: 0, bitrate: 0 }),
+    assessFit: async () => ({}),
+    transcode: () => new Promise((resolve) => { releaseTranscode = resolve; }),
+    cancel: async () => ({ ok: true }),
+    saveJobs: async () => ({ ok: true, droppedTotal: 0 }),
+    onProgress: (fn) => { progress = fn; },
+  };
+  const api = await boot(document, ssak);
+  api.addFiles(['G:\\media\\slow.mp4']);
+  await tick(4);
+  const [item] = api.getQueue();
+  assert.equal(item.info.duration, 0);
+  const batch = api.runBatch();
+  await tick(3);
+  progress({ stage: 'measure', ratio: null });
+  assert.equal(item.pct, null);
+  assert.equal(item.refs.badge.textContent, '길이 재는 중');
+  assert.equal(item.refs.bar.classList.contains('indeterminate'), true);
+  progress({ stage: 'primary', ratio: null, seconds: 1 });
+  assert.equal(item.refs.badge.textContent, '압축 중');
+  assert.equal(item.refs.bar.classList.contains('indeterminate'), true);
+  progress({ stage: 'verify', ratio: null });
+  assert.equal(item.refs.badge.textContent, '확인 중');
+  assert.match(item.refs.fmeta.children.at(-1).textContent, /확인하고 있어요/);
+  progress({ stage: 'save', ratio: null });
+  assert.equal(item.refs.badge.textContent, '저장 중');
+  assert.match(item.refs.fmeta.children.at(-1).textContent, /저장하고 있어요/);
+  releaseTranscode({ ok: true, output: 'G:\\media\\slow_압축.mp4', outSize: 500, inputSize: 1000 });
+  await batch;
+});
+
+test('progress bar position and percentage text use the same value without a CSS lag', async () => {
+  let progress = null;
+  let releaseTranscode = null;
+  const document = createDocument();
+  const ssak = {
+    presets: async () => ({
+      presets: [{ key: 'web-720p', label: '웹', place: '웹', value: '720p', description: '' }],
+      encoder: 'libopenh264', ready: true, appVersion: '1.0.5', settings: { presetKey: 'web-720p' }, updatePrefs: {}, persistedJobs: [],
+    }),
+    probe: async () => ({ size: 1000, duration: 10, bitrate: 800 }),
+    assessFit: async () => ({}),
+    transcode: () => new Promise((resolve) => { releaseTranscode = resolve; }),
+    cancel: async () => ({ ok: true }),
+    saveJobs: async () => ({ ok: true, droppedTotal: 0 }),
+    onProgress: (fn) => { progress = fn; },
+  };
+  const api = await boot(document, ssak);
+  api.addFiles(['G:\\media\\movie.mp4']);
+  await tick(4);
+  const [item] = api.getQueue();
+  const batch = api.runBatch();
+  await tick(3);
+  progress({ stage: 'primary', ratio: 0.42 });
+  assert.equal(item.refs.badge.textContent, '압축 중 42%');
+  assert.equal(item.refs.barFill.style.transform, 'translateX(-58%)');
+  assert.equal(item.refs.bar.getAttribute('aria-valuenow'), '42');
+  releaseTranscode({ ok: true, output: 'G:\\media\\movie_압축.mp4', outSize: 500, inputSize: 1000 });
+  await batch;
+
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /\.bar i \{[^}]*transition/);
+  assert.match(html, /\.bar\.indeterminate i/);
+});
+
+test('cancel banner reflects whether temp files were really cleaned up', async () => {
+  const pending = finishedSetup({
+    transcode: async () => ({ ok: false, cancelled: true, code: 'ABORTED', cleanupPending: true }),
+  });
+  const pendingApi = await boot(pending.document, pending.ssak);
+  await pendingApi.runBatch();
+  assert.equal(pendingApi.getQueue()[0].state, '취소');
+  const pendingText = pending.document.querySelector('#summaryText').textContent;
+  assert.match(pendingText, /다시 정리/);
+  assert.doesNotMatch(pendingText, /임시 파일을 정리했어요/);
+
+  const cleaned = finishedSetup({
+    transcode: async () => ({ ok: false, cancelled: true, code: 'ABORTED', cleanupPending: false, cleanupRan: true }),
+  });
+  const cleanedApi = await boot(cleaned.document, cleaned.ssak);
+  await cleanedApi.runBatch();
+  assert.match(cleaned.document.querySelector('#summaryText').textContent, /임시 파일을 정리했어요/);
+
+  const nothing = finishedSetup({
+    transcode: async () => ({ ok: false, cancelled: true, code: 'ABORTED', cleanupPending: false, cleanupRan: false }),
+  });
+  const nothingApi = await boot(nothing.document, nothing.ssak);
+  await nothingApi.runBatch();
+  const nothingText = nothing.document.querySelector('#summaryText').textContent;
+  assert.match(nothingText, /압축 작업을 중단했어요/);
+  assert.doesNotMatch(nothingText, /임시 파일을 정리했어요/);
+});
+
+test('preset selection warns when settings cannot be saved', async () => {
+  for (const saveSettings of [async () => ({ ok: false, reason: 'write_failed' }), async () => { throw new Error('denied'); }]) {
+    const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+    ssak.presets = async () => ({
+      presets: [
+        { key: 'web-720p', label: '웹', place: '웹', value: '720p', description: '' },
+        { key: 'kakao-300mb', label: '카톡', place: '카톡', value: '300MB', description: '' },
+      ],
+      encoder: 'libopenh264', ready: true, appVersion: '1.0.5', settings: { presetKey: 'web-720p' }, updatePrefs: {}, persistedJobs: [],
+    });
+    ssak.saveSettings = saveSettings;
+    await boot(document, ssak);
+    const input = document.querySelector('#presetTiles').children[1].children[0];
+    input.checked = true;
+    input.dispatch('change');
+    await tick(3);
+    assert.match(document.querySelector('#summaryText').textContent, /용도를 저장하지 못했어요/);
+    assert.equal(document.querySelector('#summaryBanner').hidden, false);
+  }
+});
+
+test('a missing source offers replacing the file instead of retrying the same failure', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  const base = await ssak.presets();
+  ssak.presets = async () => ({ ...base, persistedJobs: [{ path: 'G:\\media\\gone.mp4', state: '대기' }] });
+  ssak.probe = async (p) => {
+    if (p.endsWith('gone.mp4')) throw new Error('입력 파일을 찾을 수 없습니다');
+    return { size: 1000, duration: 10, bitrate: 800 };
+  };
+  let pickerCalls = 0;
+  ssak.selectFiles = async () => { pickerCalls++; return ['G:\\media\\moved.mp4']; };
+  const api = await boot(document, ssak);
+  await api.runBatch();
+  const [item] = api.getQueue();
+  assert.equal(item.state, '실패');
+  assert.equal(item.errorInfo.code, 'MISSING_INPUT');
+  assert.equal(document.querySelector('#go').textContent, '파일 바꾸기');
+  assert.doesNotMatch(document.querySelector('#actionHint').textContent, /남은 영상/);
+  assert.equal(item.refs.retryLabel.textContent, '파일 바꾸기');
+
+  document.querySelector('#go').click();
+  await tick(5);
+  assert.equal(pickerCalls, 1);
+  assert.equal(item.path, 'G:\\media\\moved.mp4');
+  assert.equal(item.state, '대기');
+  assert.equal(item.info.duration, 10);
+  assert.equal(document.querySelector('#go').textContent, '압축 시작');
 });
 
 // 120개를 넣고 분석을 손으로 하나씩 끝내 본다.
@@ -671,7 +847,10 @@ test('files can be removed, cleared or cancelled while analysis is still running
   const started = stats.started.length;
   assert.equal(running.size, 0);
   assert.equal(api.isRunning(), false);
-  assert.ok(api.getQueue().every((q) => q.state === '취소'));
+  assert.ok(api.getQueue().every((q) => q.state === '대기'));
+  assert.ok(api.getQueue().every((q) => q.analysisStopped === true));
+  assert.match(document.querySelector('#summaryText').textContent, /압축 작업을 중단했어요/);
+  assert.doesNotMatch(document.querySelector('#summaryText').textContent, /임시 파일을 정리했어요/);
   await tick(5);
   assert.equal(stats.started.length, started);
 

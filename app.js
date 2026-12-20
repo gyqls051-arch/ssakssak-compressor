@@ -69,6 +69,7 @@ let fitReqSeq = 0;
 let updatePrefsState = { auto_check_enabled: true, snooze_until: null, skipped_version: null };
 let currentUpdateLatestVersion = '';
 let cancelRequested = false;
+let primaryAction = 'run';
 let lastPersistNotice = { key: '', at: 0 };
 let pendingPersistNotice = '';
 
@@ -215,7 +216,7 @@ function stripPathForMatching(raw, filePath) {
   return cleaned.toLowerCase();
 }
 
-function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePath = '') {
+function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePath = '', phase = '') {
   const raw = String(rawMessage || '').trim();
   const low = stripPathForMatching(raw, filePath);
 
@@ -236,20 +237,22 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
         raw,
       };
     }
-    if (low.includes('입력 파일을 찾을 수 없습니다') || low.includes('enoent') || low.includes('enotdir')) {
-      return {
-        title: '원본 영상 파일을 찾을 수 없어요',
-        cause: '파일이 이동되거나 삭제되었거나, 외장 드라이브 연결이 끊겼을 수 있습니다.',
-        next: '파일 위치를 확인한 뒤 목록에서 지우고 다시 추가해 주세요.',
-        raw,
-      };
-    }
-    if (low.includes('permission denied') || low.includes('eacces') || low.includes('eperm')) {
+    if (errorCode === 'EACCES' || errorCode === 'EPERM' || low.includes('permission denied') || low.includes('eacces') || low.includes('eperm') || low.includes('권한이 없습니다')) {
       return {
         title: '원본 영상 파일을 읽을 권한이 없어요',
         cause: '다른 프로그램이 파일을 잠그고 있거나 읽기 권한이 없습니다.',
         next: '파일을 쓰는 프로그램을 닫거나, 읽을 수 있는 폴더로 복사한 뒤 다시 시도해 주세요.',
         raw,
+        code: 'INPUT_PERMISSION',
+      };
+    }
+    if (errorCode === 'ENOENT' || errorCode === 'ENOTDIR' || low.includes('입력 파일을 찾을 수 없습니다') || low.includes('enoent') || low.includes('enotdir')) {
+      return {
+        title: '원본 영상 파일을 찾을 수 없어요',
+        cause: '파일이 이동되거나 삭제되었거나, 외장 드라이브 연결이 끊겼을 수 있습니다.',
+        next: '파일을 원래 위치로 되돌리거나, 파일 바꾸기로 다른 파일을 고르거나 목록에서 지우고 다시 추가해 주세요.',
+        raw,
+        code: 'MISSING_INPUT',
       };
     }
     if (low.includes('정규 동영상 파일만')) {
@@ -308,7 +311,7 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
-  if (errorCode === 'MISSING_BINARY' || (low.includes('spawn') && low.includes('ffmpeg'))) {
+  if (errorCode === 'MISSING_BINARY' || (low.includes('spawn') && low.includes('ffmpeg')) || low.includes('ffmpeg.exe 또는 ffprobe.exe를 찾을 수 없습니다')) {
     return {
       title: '압축에 필요한 프로그램을 찾지 못했어요',
       cause: '설치 폴더의 ffmpeg · ffprobe 파일이 없거나 지워졌습니다.',
@@ -316,12 +319,22 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
-  if (errorCode === 'ENOENT' || low.includes('입력 파일을 찾을 수 없습니다') || low.includes('enoent')) {
+  if (phase === 'output' && (errorCode === 'ENOENT' || errorCode === 'ENOTDIR' || low.includes('출력 폴더를 찾을 수 없습니다'))) {
+    return {
+      title: '출력 폴더를 찾을 수 없어요',
+      cause: '저장할 폴더가 이동되거나 삭제되었거나, 외장 드라이브 연결이 끊겼을 수 있습니다.',
+      next: '원본이 있는 폴더에 저장하거나 폴더를 다시 만든 뒤 시도해 주세요.',
+      raw,
+      code: 'MISSING_OUTPUT_DIR',
+    };
+  }
+  if (phase !== 'output' && (errorCode === 'ENOENT' || errorCode === 'ENOTDIR' || low.includes('입력 파일을 찾을 수 없습니다') || low.includes('enoent') || low.includes('enotdir') || low.includes('no such file'))) {
     return {
       title: '원본 영상 파일을 찾을 수 없어요',
       cause: '압축하는 사이에 파일이 이동하거나 삭제되었거나, 외장 드라이브 연결이 끊겼을 수 있습니다.',
-      next: '파일 위치를 확인한 뒤 다시 추가해 주세요.',
+      next: '파일을 원래 위치로 되돌리거나, 파일 바꾸기로 다른 파일을 고르거나 목록에서 지우고 다시 추가해 주세요.',
       raw,
+      code: 'MISSING_INPUT',
     };
   }
   if (low.includes('no space left') || low.includes('enospc') || low.includes('disk full')) {
@@ -332,12 +345,31 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
-  if (low.includes('permission denied') || low.includes('eacces') || low.includes('eperm') || low.includes('erofs') || low.includes('read-only') || low.includes('시스템 폴더')) {
+  if (errorCode === 'EACCES' || errorCode === 'EPERM' || low.includes('permission denied') || low.includes('eacces') || low.includes('eperm') || low.includes('권한이 없습니다')) {
+    if (phase === 'input') {
+      return {
+        title: '원본 영상 파일을 읽을 권한이 없어요',
+        cause: '압축하는 동안 원본 파일을 읽지 못했습니다. 다른 프로그램이 파일을 잠그고 있거나 읽기 권한이 없습니다.',
+        next: '파일을 쓰는 프로그램을 닫거나, 읽을 수 있는 폴더로 복사한 뒤 다시 시도해 주세요.',
+        raw,
+        code: 'INPUT_PERMISSION',
+      };
+    }
+    return {
+      title: '출력 폴더에 저장할 권한이 없어요',
+      cause: '읽기 전용 폴더이거나 보호된 시스템 경로, 또는 다른 프로그램이 쓰는 파일입니다.',
+      next: '문서·바탕화면 등 쓰기 가능한 폴더로 원본을 옮긴 뒤 다시 시도해 주세요.',
+      raw,
+      code: 'OUTPUT_PERMISSION',
+    };
+  }
+  if (low.includes('erofs') || low.includes('read-only') || low.includes('시스템 폴더')) {
     return {
       title: '출력 폴더에 저장할 권한이 없어요',
       cause: '읽기 전용 폴더이거나 보호된 시스템 경로입니다.',
       next: '문서·바탕화면 등 쓰기 가능한 폴더로 원본을 옮긴 뒤 다시 시도해 주세요.',
       raw,
+      code: 'OUTPUT_PERMISSION',
     };
   }
   if (errorCode === 'INPUT_TRUNCATED') {
@@ -486,6 +518,10 @@ function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
+function isMissingSource(q) {
+  return q.state === '실패' && q.errorInfo?.code === 'MISSING_INPUT';
+}
+
 function renderStatus() {
   const total = queue.length;
   listHead.hidden = !total;
@@ -493,11 +529,13 @@ function renderStatus() {
     setText(actionHint, presetsData.length ? '결과는 원본 옆에 ‘_압축’ 이름으로 저장돼요' : '');
     return;
   }
-  const count = { done: 0, failed: 0, stopped: 0 };
+  const count = { done: 0, failed: 0, stopped: 0, missing: 0 };
   for (const q of queue) {
     if (TERMINAL_STATES.has(q.state)) count.done++;
-    else if (q.state === '실패') count.failed++;
-    else if (q.state === '취소' || q.state === '중단됨') count.stopped++;
+    else if (q.state === '실패') {
+      count.failed++;
+      if (isMissingSource(q)) count.missing++;
+    } else if (q.state === '취소' || q.state === '중단됨') count.stopped++;
   }
   setText(listCount, total.toLocaleString('ko-KR'));
   setText(listStats, [
@@ -513,15 +551,22 @@ function renderStatus() {
   } else if (count.done === total) {
     setText(actionHint, '모두 끝났어요. 영상을 더 넣거나 카드에서 다시 압축할 수 있어요');
   } else {
-    setText(actionHint, `${name} · 남은 영상 ${total - count.done}개`);
+    const remaining = queue.filter((q) => q.state === '대기' || q.state === '진행' || q.state === '재시도').length;
+    if (remaining > 0) setText(actionHint, `${name} · 남은 영상 ${remaining}개`);
+    else if (count.missing > 0) setText(actionHint, '원본을 찾을 수 없는 영상은 파일을 바꾸거나 목록에서 지워 주세요');
+    else setText(actionHint, `${name} · 카드에서 다시 시도할 영상을 골라 주세요`);
   }
 }
 
 function updateControls() {
-  const runnable = queue.some((q) => !TERMINAL_STATES.has(q.state));
+  const missingItems = queue.filter(isMissingSource);
+  const pendingItems = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
+  const runnable = pendingItems.length > 0 || missingItems.length > 0;
+  const onlyMissing = pendingItems.length === 0 && missingItems.length > 0;
   const hadFocus = document.activeElement === go;
   go.disabled = !queue.length || !runnable || running || !presetsData.length;
-  go.textContent = running ? '압축 중' : '압축 시작';
+  go.textContent = running ? '압축 중' : (onlyMissing ? '파일 바꾸기' : '압축 시작');
+  primaryAction = !running && onlyMissing ? 'replace' : 'run';
   cancelBtn.disabled = !running;
   cancelBtn.hidden = !running;
   if (running && hadFocus) cancelBtn.focus();
@@ -638,8 +683,10 @@ function makeCardElement(q) {
 
   const body = make('div');
   const fname = make('div', 'fname');
-  const [stem, tail] = splitFileName(fileName);
-  fname.append(make('span', 'stem', stem), make('span', 'tail', tail));
+  const [stemText, tailText] = splitFileName(fileName);
+  const stem = make('span', 'stem', stemText);
+  const tail = make('span', 'tail', tailText);
+  fname.append(stem, tail);
   fname.title = q.path;
   const sizes = make('div', 'sizes num');
   const fmeta = make('div', 'fmeta num');
@@ -656,8 +703,15 @@ function makeCardElement(q) {
   const badge = make('span', 'badge num');
   const revealBtn = makeButton('btn', 'folder', '폴더에서 보기');
   revealBtn.addEventListener('click', (event) => { if (event.detail > 1) return; void handleRevealOutput(q); });
-  const retryBtn = makeButton('btn', 'retry', '다시 시도');
-  retryBtn.addEventListener('click', (event) => { if (event.detail > 1) return; armSecondClickGuard(); void retrySingleItem(q); });
+  const retryBtn = makeButton('btn', 'retry', '');
+  const retryLabel = make('span', '', '다시 시도');
+  retryBtn.appendChild(retryLabel);
+  retryBtn.addEventListener('click', (event) => {
+    if (event.detail > 1) return;
+    armSecondClickGuard();
+    if (isMissingSource(q)) void replaceMissingFiles([q]);
+    else void retrySingleItem(q);
+  });
   const againBtn = makeButton('btn btn-bare', '', '다시 압축');
   againBtn.title = '지금 고른 용도로 이 영상을 다시 압축';
   againBtn.addEventListener('click', (event) => { if (event.detail > 1) return; armSecondClickGuard(); void retryTerminalItem(q); });
@@ -686,7 +740,7 @@ function makeCardElement(q) {
   el.append(kind, body, actions, noteSlot, errSlot);
 
   q.el = el;
-  q.refs = { kind, kindText: kind.textContent, sizes, fmeta, bar, barFill, badge, revealBtn, retryBtn, againBtn, removeBtn, noteSlot, errSlot };
+  q.refs = { kind, kindText: kind.textContent, fname, stem, tail, sizes, fmeta, bar, barFill, badge, revealBtn, retryBtn, retryLabel, againBtn, removeBtn, noteSlot, errSlot };
   return el;
 }
 
@@ -742,18 +796,25 @@ const BADGES = {
 };
 
 function badgeFor(q, active, pct) {
-  if (active) return [`${q.state === '재시도' ? '다시 압축 중' : '압축 중'} ${pct}%`, ''];
-  if (q.state === '대기' && !q.info && !q.restored) return ['분석 중', 'idle'];
+  if (active) {
+    if (q.stage === 'verify') return ['확인 중', ''];
+    if (q.stage === 'save') return ['저장 중', ''];
+    if (q.stage === 'measure') return ['길이 재는 중', ''];
+    const prefix = q.state === '재시도' ? '다시 압축 중' : '압축 중';
+    return [pct === null ? prefix : `${prefix} ${pct}%`, ''];
+  }
+  if (q.state === '대기' && !q.info && !q.restored && !q.analysisStopped) return ['분석 중', 'idle'];
   if (q.errorInfo?.lengths) return ['잘린 원본', 'err'];
   return BADGES[q.state] || [q.state, 'idle'];
 }
 
 function renderItem(q) {
   if (!q.el) list.appendChild(makeCardElement(q));
-  const { kind, kindText, sizes, fmeta, bar, barFill, badge, revealBtn, retryBtn, againBtn, removeBtn, noteSlot, errSlot } = q.refs;
+  const { kind, kindText, sizes, fmeta, bar, barFill, badge, revealBtn, retryBtn, retryLabel, againBtn, removeBtn, noteSlot, errSlot } = q.refs;
   const active = q.state === '진행' || q.state === '재시도';
   const finished = TERMINAL_STATES.has(q.state);
-  const pct = Math.max(0, Math.min(100, q.pct || 0));
+  const hasPct = Number.isFinite(q.pct);
+  const pct = hasPct ? Math.max(0, Math.min(100, q.pct)) : null;
 
   // 왼쪽 칸: 평소에는 파일 종류, 압축 중에는 캐릭터
   if (q.kindActive !== active) {
@@ -773,7 +834,8 @@ function renderItem(q) {
   if (showSizes) renderSizes(sizes, before, q.outSize);
 
   fmeta.textContent = '';
-  if (!q.info && !q.restored && q.state === '대기') {
+  const analyzing = !q.info && !q.restored && q.state === '대기' && !q.analysisStopped;
+  if (analyzing) {
     const spinner = make('span', 'spinner');
     spinner.setAttribute('aria-hidden', 'true');
     fmeta.append(spinner, make('span', '', '영상 정보를 읽고 있어요'));
@@ -787,6 +849,8 @@ function renderItem(q) {
       if (!showSizes && q.info.bitrate > 0) parts.push(`${Math.round(q.info.bitrate / 1000).toLocaleString('ko-KR')} kbps`);
     } else if (q.restored) {
       parts.push('지난번에 넣은 영상이에요. 압축할 때 정보를 다시 읽어요');
+    } else if (q.state === '대기' && q.analysisStopped) {
+      parts.push('압축을 시작하면 영상 정보를 다시 읽어요');
     }
     if (active && q.stageMsg) parts.push(q.stageMsg);
     else if (!active && q.outMsg) parts.push(q.outMsg);
@@ -794,8 +858,18 @@ function renderItem(q) {
   }
 
   bar.hidden = !active;
-  barFill.style.transform = `translateX(${pct - 100}%)`;
-  bar.setAttribute('aria-valuenow', String(pct));
+  if (active && pct === null) {
+    bar.classList.add('indeterminate');
+    barFill.style.transform = '';
+    bar.setAttribute('aria-valuetext', '진행률을 알 수 없음');
+    if (typeof bar.removeAttribute === 'function') bar.removeAttribute('aria-valuenow');
+  } else {
+    bar.classList.remove('indeterminate');
+    const shown = pct === null ? 0 : pct;
+    barFill.style.transform = `translateX(${shown - 100}%)`;
+    bar.setAttribute('aria-valuenow', String(shown));
+    if (typeof bar.removeAttribute === 'function') bar.removeAttribute('aria-valuetext');
+  }
 
   const [label, tone] = badgeFor(q, active, pct);
   setText(badge, label);
@@ -804,6 +878,7 @@ function renderItem(q) {
   revealBtn.hidden = !(finished && q.output);
   againBtn.hidden = !finished || running;
   retryBtn.hidden = running || !(q.state === '실패' || q.state === '취소' || q.state === '중단됨');
+  setText(retryLabel, isMissingSource(q) ? '파일 바꾸기' : '다시 시도');
   removeBtn.hidden = running;
   q.el.className = revealBtn.hidden && againBtn.hidden && retryBtn.hidden ? 'card' : 'card has-buttons';
 
@@ -883,7 +958,9 @@ async function retryTerminalItem(q) {
   if (running || !TERMINAL_STATES.has(q.state)) return;
   q.state = '대기';
   q.pct = 0;
+  q.stage = '';
   q.stageMsg = '';
+  q.analysisStopped = false;
   q.outMsg = '';
   q.outSize = 0;
   q.warningMsg = '';
@@ -930,14 +1007,16 @@ function pumpAnalysis() {
   }
 }
 
-// 기다리던 분석은 빼고, 이미 도는 분석은 멈춘다.
+// 기다리던 분석은 빼고, 이미 도는 분석은 멈춘다. 중단한 영상은 '대기'로 남긴다.
 function dropAnalysis(items) {
   const dropped = new Set(items);
   for (let i = analysisWaiting.length - 1; i >= 0; i--) {
     if (!dropped.has(analysisWaiting[i].q)) continue;
     const [{ q, resolve }] = analysisWaiting.splice(i, 1);
     q.analysis = null;
+    q.analysisStopped = true;
     resolve(false);
+    renderItem(q);
   }
   for (const q of dropped) {
     if (!q.probing) continue;
@@ -975,9 +1054,9 @@ async function probeItem(q) {
     return true;
   } catch (err) {
     if (cancelRequested || q.analysisStopped) {
-      q.state = '취소';
-      q.outMsg = '압축이 중단되었어요';
+      q.outMsg = '';
       q.errorInfo = null;
+      if (q.state === '진행' || q.state === '재시도') q.state = '대기';
     } else {
       q.info = { error: true };
       q.state = '실패';
@@ -1009,7 +1088,7 @@ function addFiles(paths) {
   const added = [];
   for (const p of paths) {
     if (!p || queue.some((q) => q.path === p)) continue;
-    const item = { path: p, state: '대기', info: null, pct: 0, output: null, outMsg: '', outSize: 0, warningMsg: '', errorInfo: null, preFit: null, outputAccessMsg: '', restored: false, presetKey: presetKey || null, updatedAt: Date.now() };
+    const item = { path: p, state: '대기', info: null, pct: 0, stage: '', output: null, outMsg: '', outSize: 0, warningMsg: '', errorInfo: null, preFit: null, outputAccessMsg: '', restored: false, analysisStopped: false, presetKey: presetKey || null, updatedAt: Date.now() };
     queue.push(item);
     added.push(item);
     renderItem(item);
@@ -1019,12 +1098,70 @@ function addFiles(paths) {
   for (const q of added) void analyze(q);
 }
 
-function markBatchItemCancelled(q) {
-  q.state = '취소';
-  q.outMsg = '압축이 중단되었어요';
+function resetItemForNewPath(q, newPath) {
+  q.path = newPath;
+  q.state = '대기';
+  q.info = null;
+  q.pct = 0;
+  q.stage = '';
   q.stageMsg = '';
+  q.outMsg = '';
+  q.outSize = 0;
+  q.warningMsg = '';
   q.errorInfo = null;
+  q.preFit = null;
+  q.output = null;
+  q.outputAccessMsg = '';
+  q.restored = false;
+  q.analysisStopped = false;
+  q.shownError = undefined;
   q.updatedAt = Date.now();
+  const fileName = fileNameOf(q);
+  if (q.el) {
+    q.el.dataset.path = newPath;
+    q.el.setAttribute('aria-label', fileName);
+  }
+  if (q.refs) {
+    if (q.refs.fname) q.refs.fname.title = newPath;
+    const [stem, tail] = splitFileName(fileName);
+    if (q.refs.stem) setText(q.refs.stem, stem);
+    if (q.refs.tail) setText(q.refs.tail, tail);
+    q.refs.kindText = (fileName.match(/\.([^.]{1,5})$/)?.[1] || '영상').toUpperCase();
+    if (q.refs.bar) q.refs.bar.setAttribute('aria-label', `${fileName} 압축 진행률`);
+    if (q.refs.removeBtn) q.refs.removeBtn.setAttribute('aria-label', `${fileName} 목록에서 지우기`);
+  }
+  renderItem(q);
+}
+
+async function replaceMissingFiles(items) {
+  if (running || pickFilesInFlight) return;
+  const missing = (Array.isArray(items) ? items : queue.filter(isMissingSource))
+    .filter((q) => queue.includes(q) && isMissingSource(q));
+  if (!missing.length) return;
+  pickFilesInFlight = true;
+  let paths = [];
+  try {
+    paths = await ssak.selectFiles();
+  } catch {
+    paths = [];
+  } finally {
+    pickFilesInFlight = false;
+  }
+  if (!Array.isArray(paths) || !paths.length) return;
+  summaryBanner.hidden = true;
+  const extras = [];
+  let cursor = 0;
+  for (const q of missing) {
+    if (cursor >= paths.length) break;
+    const nextPath = paths[cursor++];
+    if (!nextPath || queue.some((other) => other !== q && other.path === nextPath)) continue;
+    resetItemForNewPath(q, nextPath);
+    void analyze(q);
+  }
+  if (cursor < paths.length) extras.push(...paths.slice(cursor));
+  if (extras.length) addFiles(extras);
+  updateControls();
+  persistQueue();
 }
 
 // 목록이 길어도 지금 압축하는 영상이 보이게 한다. 사용자가 다른 곳을 보고 있으면 끌고 가지 않는다.
@@ -1043,7 +1180,7 @@ function followCard(q, block) {
 
 async function runBatch(targets) {
   if (running) return;
-  const listToRun = targets || queue.filter((q) => !TERMINAL_STATES.has(q.state));
+  const listToRun = targets || queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
   if (!listToRun.length) return;
 
   running = true;
@@ -1058,6 +1195,8 @@ async function runBatch(targets) {
   let failedCount = 0;
   let reviewCount = 0;
   let cancelled = false;
+  let cleanupPending = false;
+  let cleanupRan = false;
   lastFollowed = null;
   let totalInBytes = 0;
   let totalOutBytes = 0;
@@ -1067,16 +1206,12 @@ async function runBatch(targets) {
     batchPosition = { index: index + 1, total: listToRun.length };
     renderStatus();
     if (cancelRequested) {
-      markBatchItemCancelled(q);
       cancelled = true;
-      renderItem(q);
-      persistQueue();
       break;
     }
     if (!q.info || q.info.error) {
       const probed = await analyze(q, { first: true });
       if (cancelRequested) {
-        markBatchItemCancelled(q);
         cancelled = true;
         renderItem(q);
         persistQueue();
@@ -1092,6 +1227,7 @@ async function runBatch(targets) {
     q.presetKey = presetKey;
     q.updatedAt = Date.now();
     q.pct = 0;
+    q.stage = '';
     q.stageMsg = '';
     q.outMsg = '';
     q.outSize = 0;
@@ -1106,16 +1242,19 @@ async function runBatch(targets) {
     try {
       const r = await ssak.transcode({ input: q.path, presetKey });
       q.stageMsg = '';
+      q.stage = '';
 
       // M5: Judge cancellation strictly by structured flags (never string matching)
       if (!r || r.ok === false) {
         if (r && (r.cancelled === true || r.code === 'ABORTED')) {
           q.state = '취소';
           q.outMsg = '압축이 중단되었어요';
+          if (r.cleanupPending === true) cleanupPending = true;
+          if (r.cleanupRan === true) cleanupRan = true;
           cancelled = true;
         } else {
           q.state = '실패';
-          q.errorInfo = formatErrorDetails(r?.message || '압축에 실패했어요', false, r?.code || '', q.path);
+          q.errorInfo = formatErrorDetails(r?.message || '압축에 실패했어요', false, r?.code || '', q.path, r?.phase || '');
           if (r?.expected > 0 && r?.actual > 0) q.errorInfo.lengths = { expected: r.expected, actual: r.actual };
           failedCount++;
         }
@@ -1152,13 +1291,16 @@ async function runBatch(targets) {
       }
     } catch (e) {
       q.stageMsg = '';
+      q.stage = '';
       if (e && (e.cancelled === true || e.code === 'ABORTED')) {
         q.state = '취소';
         q.outMsg = '압축이 중단되었어요';
+        if (e.cleanupPending === true) cleanupPending = true;
+        if (e.cleanupRan === true) cleanupRan = true;
         cancelled = true;
       } else {
         q.state = '실패';
-        q.errorInfo = formatErrorDetails(e?.message || e, false, e?.code || '', q.path);
+        q.errorInfo = formatErrorDetails(e?.message || e, false, e?.code || '', q.path, e?.phase || '');
         failedCount++;
       }
     }
@@ -1190,7 +1332,10 @@ async function runBatch(targets) {
   };
 
   if (cancelled) {
-    showBatchSummary('압축 작업을 중단하고 임시 파일을 정리했어요.', 'warn');
+    let text = '압축 작업을 중단했어요.';
+    if (cleanupPending) text = '압축 작업을 중단했어요. 임시 파일 일부를 바로 정리하지 못해 앱을 다시 켤 때 다시 정리합니다.';
+    else if (cleanupRan) text = '압축 작업을 중단하고 임시 파일을 정리했어요.';
+    showBatchSummary(text, 'warn');
   } else if (doneCount > 0 && failedCount === 0 && exceededCount === 0 && largerCount === 0) {
     const ratio = totalInBytes > 0 ? Math.max(0, Math.round((1 - totalOutBytes / totalInBytes) * 100)) : 0;
     const sizeSummary = totalInBytes > 0 ? `. 모두 합쳐 ${fmtMB(totalInBytes)} → ${fmtMB(totalOutBytes)}, ${ratio}% 줄었어요` : '';
@@ -1306,6 +1451,8 @@ function restorePersistedJobs(items) {
       presetKey: raw.presetKey || null,
       updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
       probing: false,
+      stage: '',
+      analysisStopped: false,
     };
     queue.push(item);
     renderItem(item);
@@ -1419,15 +1566,23 @@ document.addEventListener('drop', (e) => {
   }
 });
 
-function saveSelectedPreset() {
+function notifySettingsSaveFailure() {
+  showPersistenceNotice('선택한 용도를 저장하지 못했어요. 앱 데이터 폴더에 쓸 수 있는지 확인해 주세요. 앱을 다시 켜면 이전 용도로 돌아갈 수 있어요.');
+}
+
+async function saveSelectedPreset() {
   if (typeof ssak.saveSettings !== 'function') return;
   try {
-    void ssak.saveSettings({ presetKey }).catch(() => {});
-  } catch {}
+    const result = await ssak.saveSettings({ presetKey });
+    if (result && result.ok === false) notifySettingsSaveFailure();
+  } catch {
+    notifySettingsSaveFailure();
+  }
 }
 
 go.addEventListener('click', () => {
-  void runBatch();
+  if (primaryAction === 'replace') void replaceMissingFiles();
+  else void runBatch();
 });
 
 cancelBtn.addEventListener('click', async () => {
@@ -1440,10 +1595,7 @@ cancelBtn.addEventListener('click', async () => {
   });
   if (ok && running) {
     cancelRequested = true;
-    const waiting = analysisWaiting.map((job) => job.q);
-    for (const q of waiting) markBatchItemCancelled(q);
     dropAnalysis(queue);
-    for (const q of waiting) renderItem(q);
     void ssak.cancel();
   }
 });
@@ -1531,15 +1683,29 @@ adbar.addEventListener('keydown', (e) => {
 
 ssak.onProgress((p) => {
   if (!curQ) return;
-  if (p.stage === 'retry') {
+  const stage = p?.stage || 'primary';
+  const ratioPct = Number.isFinite(p?.ratio) ? Math.round(Math.max(0, Math.min(1, p.ratio)) * 100) : null;
+  if (stage === 'retry') {
     const stateChanged = curQ.state !== '재시도';
     curQ.state = '재시도';
+    curQ.stage = 'retry';
     curQ.stageMsg = p.message || '목표 용량에 맞춰 한 번 더 압축하고 있어요';
-    curQ.pct = Math.round((p.ratio || 0) * 100);
+    curQ.pct = ratioPct;
     if (stateChanged) persistQueue();
+  } else if (stage === 'measure' || stage === 'unknown') {
+    curQ.state = '진행';
+    curQ.stage = stage;
+    curQ.stageMsg = p.message || (stage === 'measure' ? '영상 길이를 재고 있어요' : '영상 길이를 알 수 없어 진행률 없이 압축해요');
+    curQ.pct = null;
+  } else if (stage === 'verify' || stage === 'save') {
+    curQ.state = '진행';
+    curQ.stage = stage;
+    curQ.stageMsg = p.message || (stage === 'verify' ? '결과를 확인하고 있어요' : '결과를 저장하고 있어요');
+    curQ.pct = ratioPct;
   } else {
-    curQ.stageMsg = p.stage === 'measure' ? p.message : '';
-    curQ.pct = Math.round((p.ratio || 0) * 100);
+    curQ.stage = 'primary';
+    curQ.stageMsg = '';
+    curQ.pct = ratioPct;
   }
   renderItem(curQ);
 });

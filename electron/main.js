@@ -21,6 +21,7 @@ const {
   assertTrustedSender,
   isSameAppUrl,
   validateMediaInputPath,
+  validateOutputDir,
   isAllowedExternalUrl,
   normalizePathKey,
   ALLOWED_MEDIA_EXTS,
@@ -125,6 +126,7 @@ const activeProbeControllers = new Set();
 let provenanceLoaded = false;
 
 const jobManager = new TranscodeManager({
+  installDir: path.dirname(process.execPath),
   getBinaries: () => ({ ffmpegBin, ffprobeBin }),
   getEncoders: async () => {
     if (encoder) return encoder;
@@ -691,7 +693,11 @@ handleTrusted('select-output-dir', async () => {
   if (r.canceled || !r.filePaths.length) return null;
   const chosen = r.filePaths[0];
   try {
-    const canonical = fs.realpathSync(path.resolve(chosen));
+    const canonical = validateOutputDir({
+      outputDir: chosen,
+      inputCanonical: path.join(chosen, 'input.mp4'),
+      installDir: path.dirname(process.execPath),
+    });
     approvedOutputDirs.add(normalizePathKey(canonical));
     return canonical;
   } catch {

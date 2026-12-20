@@ -9,7 +9,7 @@ const path = require('node:path');
 const pu = require('./publisher-update');
 
 /** 새 버전 안내는 있는데 서명된 목록이 아직 없거나 달라서, 다운로드 페이지로 안내해야 하는 경우 */
-const PAGE_FALLBACK_CODES = new Set(['no_channel', 'expired', 'not_ready', 'changed', 'not_newer', 'no_key']);
+const PAGE_FALLBACK_CODES = new Set(['no_channel', 'expired', 'not_ready', 'changed', 'not_newer', 'no_key', 'install_blocked']);
 
 /** 설치 프로그램이 있는 설치본인지(압축 푼 폴더·개발 실행이 아닌지). NSIS 설치 폴더에는 "Uninstall *.exe" 가 같이 있다. */
 function isInstalledLayout(execPath) {
@@ -82,7 +82,7 @@ class UpdateFlow {
       code: code || 'unknown',
       message: error instanceof pu.UpdateError ? error.friendly : pu.FRIENDLY[code] || pu.FRIENDLY.unknown,
       fallback: PAGE_FALLBACK_CODES.has(code),
-      canReinstall: this.canReinstall(),
+      canReinstall: code === 'install_blocked' ? false : this.canReinstall(),
     };
   }
 

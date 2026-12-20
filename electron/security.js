@@ -170,6 +170,21 @@ function hasInvalidPathCharsOrReservedName(filePath, platform = process.platform
   return false;
 }
 
+function isWithinDirectory(dirPath, parentPath, platform = process.platform) {
+  const sep = platform === 'win32' ? path.win32.sep : path.posix.sep;
+  const dirKey = normalizePathKey(dirPath, platform);
+  const parentKey = normalizePathKey(parentPath, platform);
+  return dirKey === parentKey || dirKey.startsWith(parentKey + sep);
+}
+
+function protectedOutputRoots({ platform = process.platform, env = process.env, installDir } = {}) {
+  if (platform !== 'win32') return [];
+  const roots = [];
+  if (typeof installDir === 'string' && installDir.trim()) roots.push(installDir.trim());
+  if (env.LOCALAPPDATA) roots.push(path.win32.join(env.LOCALAPPDATA, 'Programs'));
+  return roots;
+}
+
 function isSystemDirectory(dirPath, { platform = process.platform, env = process.env } = {}) {
   const norm = normalizePathKey(dirPath, platform);
   if (platform === 'win32') {
@@ -255,6 +270,7 @@ function validateOutputDir({
   fsModule = fs,
   platform = process.platform,
   env = process.env,
+  installDir,
 }) {
   const inputDir = path.dirname(inputCanonical);
   const requested = (typeof outputDir === 'string' && outputDir.trim()) ? outputDir.trim() : inputDir;
@@ -307,6 +323,12 @@ function validateOutputDir({
     throw new Error('시스템 폴더에는 저장할 수 없습니다');
   }
 
+  for (const protectedRoot of protectedOutputRoots({ platform, env, installDir })) {
+    if (isWithinDirectory(canonical, protectedRoot, platform)) {
+      throw new Error('앱 설치 폴더나 프로그램 설치 폴더에는 저장할 수 없습니다');
+    }
+  }
+
   const canonicalKey = normalizePathKey(canonical, platform);
   const inputDirKey = normalizePathKey(inputDir, platform);
 
@@ -355,6 +377,8 @@ module.exports = {
   isSameAppUrl,
   assertTrustedSender,
   isSystemDirectory,
+  isWithinDirectory,
+  protectedOutputRoots,
   validateMediaInputPath,
   validateOutputDir,
   isAllowedExternalUrl,

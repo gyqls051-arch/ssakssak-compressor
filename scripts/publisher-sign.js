@@ -78,6 +78,19 @@ function patchPublicKey(hex) {
   console.log(`${path.relative(ROOT, productFile)} 의 publicKey 를 채웠습니다.`)
 }
 
+function parseGhVersion(text) {
+  const m = /\bgh\s+version\s+(\d+)\.(\d+)\.(\d+)\b/iu.exec(String(text || ''))
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+
+function requireGhVersion() {
+  const run = spawnSync('gh', ['--version'], { encoding: 'utf8', windowsHide: true })
+  if (run.error || run.status !== 0) throw new Error('gh 명령을 실행하지 못했습니다. GitHub CLI(gh) 2.102.0 이상을 설치하고 로그인한 뒤 다시 하세요.')
+  const v = parseGhVersion(`${run.stdout || ''}\n${run.stderr || ''}`)
+  if (!v) throw new Error('gh 버전을 확인하지 못했습니다. GitHub CLI(gh) 2.102.0 이상이 필요합니다.')
+  if (v[0] < 2 || (v[0] === 2 && v[1] < 102)) throw new Error(`gh ${v.join('.')} 는 너무 오래됐습니다. GitHub CLI(gh) 2.102.0 이상이 필요합니다.`)
+}
+
 function fingerprint(setup) {
   const data = fs.readFileSync(setup)
   if (data.subarray(0, 2).toString('latin1') !== 'MZ') throw new Error('설치 파일(.exe)이 아닙니다')
@@ -109,7 +122,15 @@ function main() {
     if (String(f.size) !== String(a.size) || f.sha256 !== String(a.sha256).toLowerCase()) throw new Error('--size · --sha256 이 설치 파일과 다릅니다')
     if (!/^[a-f0-9]{40}$/u.test(String(a.source))) throw new Error('--source 는 40자리 소문자 git 커밋이어야 합니다')
     pu.versionTuple(String(a.version))
-    const attest = spawnSync('gh', ['attestation', 'verify', String(a.setup), '--repo', config.repository], { encoding: 'utf8', windowsHide: true })
+    const tagCommit = spawnSync('git', ['-C', ROOT, 'rev-parse', '--verify', '--quiet', `refs/tags/v${String(a.version)}^{commit}`], { encoding: 'utf8', windowsHide: true })
+    const sourceCommit = String(tagCommit.stdout || '').trim()
+    if (tagCommit.status !== 0 || !sourceCommit) throw new Error(`이 저장소에 v${String(a.version)} 태그가 없습니다. 태그를 가져온 뒤 다시 하세요`)
+    if (sourceCommit !== String(a.source)) throw new Error(`--source 가 v${String(a.version)} 태그의 커밋(${sourceCommit.slice(0, 12)})과 다릅니다`)
+    requireGhVersion()
+    const attest = spawnSync('gh', ['attestation', 'verify', String(a.setup), '--repo', config.repository,
+      '--signer-workflow', `${config.repository}/.github/workflows/release.yml`,
+      '--source-ref', `refs/tags/v${String(a.version)}`, '--source-digest', sourceCommit,
+      '--deny-self-hosted-runners'], { encoding: 'utf8', windowsHide: true })
     if (attest.status !== 0) throw new Error('GitHub 빌드 증명(gh attestation verify)을 확인하지 못해 서명하지 않았습니다')
     const now = Math.floor(Date.now() / 1000)
     const body = { schema: 1, product: config.product, version: String(a.version), issued: now, expires: now + LIFETIME_DAYS * 86400, size: f.size, sha256: f.sha256, source: String(a.source) }

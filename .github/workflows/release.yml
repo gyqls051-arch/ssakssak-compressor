@@ -45,13 +45,16 @@ jobs:
           ./scripts/fetch-ffmpeg.ps1
           ./scripts/fetch-ffmpeg.ps1 -VerifyOnly
 
+      - name: Build unpacked app for startup check
+        run: npx electron-builder --win --dir
+
+      - name: Check packaged app starts hidden until ready
+        run: node scripts/check-packaged-startup.cjs
+
       - name: Build installer and publish to GitHub Releases
         run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Check packaged app starts hidden until ready
-        run: node scripts/check-packaged-startup.cjs
 
       - name: Create versioned installer copy and SHA256SUMS.txt
         shell: pwsh

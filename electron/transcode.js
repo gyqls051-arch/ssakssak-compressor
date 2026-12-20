@@ -1041,8 +1041,8 @@ class TranscodeJob {
             ratio: this.duration > 0 ? 0 : null,
             stage: 'retry',
             message: finalSize > this.preset.targetBytes
-              ? '목표보다 커서 한 번 더 줄이고 있어요'
-              : '원본보다 커지지 않게 한 번 더 줄이고 있어요',
+              ? '목표보다 커서 2번째로 더 줄이고 있어요'
+              : '원본보다 커지지 않게 2번째로 더 줄이고 있어요',
           });
 
           let retryRun = null;

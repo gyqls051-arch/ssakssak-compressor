@@ -10,20 +10,34 @@
 
 !macro customInstallMode
   StrCpy $isForceCurrentInstall "1"
+  !ifndef SSAK_CUSTOM_INSTALL_MODE_USED
+    !define SSAK_CUSTOM_INSTALL_MODE_USED
+  !endif
 !macroend
 
-; 예전에 "모든 사용자"로 설치한 싹싹압축기(HKLM 제거 정보)가 있으면 설치하지 않고 이 코드로 끝낸다.
-; 설정·최근 파일은 사용자 데이터 폴더(%APPDATA%)에 있어 제거해도 남는다.
+; 싹싹압축기는 현재 사용자용으로만 설치한다. /allusers 요청, 관리자 권한 실행,
+; 예전 모든 사용자용 설치(HKLM 제거 정보의 UninstallString)가 있으면 옛 제거기를 부르기 전에
+; 안내하고 멈춘다. 설정·최근 파일은 사용자 데이터 폴더(%APPDATA%)에 있어 남는다.
+; HKLM 에 InstallLocation 만 남고 앱 목록 항목(UninstallString)이 없으면 막지 않고 현재 사용자로 돌린다.
 !macro customInit
+  ; multiUserUi.nsh 가 customInstallMode 를 부르지 않으면(매크로 검사 이름이 바뀌는 등) 조용히 넘어가지 않고 빌드를 멈춘다.
+  !ifndef SSAK_CUSTOM_INSTALL_MODE_USED
+    !error "customInstallMode macro was not applied by multiUserUi.nsh; current-user-only install mode would not be enforced."
+  !endif
   ReadRegStr $0 HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString
-  ReadRegStr $1 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
   ${If} $0 != ""
-  ${OrIf} $1 != ""
+  ${OrIf} ${isForAllUsers}
+  ${OrIf} ${UAC_IsAdmin}
     ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND "예전에 모든 사용자용으로 설치한 싹싹압축기가 있어요. 설정 > 앱에서 먼저 제거한 뒤 다시 실행해 주세요. 설정과 최근 파일은 그대로 남아요." /SD IDOK
+      MessageBox MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND "싹싹압축기는 현재 사용자용으로만 설치할 수 있어요. 관리자 권한으로 실행했거나 예전에 모든 사용자용으로 설치한 적이 있으면 설정 > 앱에서 제거한 뒤 관리자 권한 없이 다시 실행해 주세요. 설정과 최근 파일은 그대로 남아요." /SD IDOK
     ${EndIf}
     SetErrorLevel ${SSAK_EXIT_PER_MACHINE}
     Quit
+  ${EndIf}
+  ${If} $installMode == "all"
+    StrCpy $hasPerMachineInstallation "0"
+    StrCpy $hasPerUserInstallation "1"
+    !insertmacro setInstallModePerUser
   ${EndIf}
 !macroend
 

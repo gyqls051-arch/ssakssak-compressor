@@ -591,8 +591,11 @@ test('installer stays current-user only and cleans legacy shortcuts through buil
   const guard = fs.readFileSync(path.join(root, 'build', 'safe-install-guard.nsh'), 'utf8');
   const hooksText = fs.readFileSync(path.join(root, 'scripts', 'build-hooks.js'), 'utf8');
   assert.match(nsh, /!macro customInstallMode\s+StrCpy \$isForceCurrentInstall "1"\s+!macroend/);
-  assert.match(nsh, /!macro customInit[\s\S]*ReadRegStr \$0 HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*예전에 모든 사용자용으로 설치한 싹싹압축기가 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$\{isForAllUsers\}[\s\S]*이 앱은 지금 사용자용으로만 설치할 수 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser[\s\S]*!insertmacro SSAK_CHECK_INSTALL_DESTINATION\s+!macroend/);
+  assert.match(nsh, /!macro customInit[\s\S]*ReadRegStr \$0 HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*예전에 모든 사용자용으로 설치한 싹싹압축기가 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$\{isForAllUsers\}[\s\S]*이 앱은 지금 사용자용으로만 설치할 수 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser\s+\$\{EndIf\}\s+!macroend/);
   assert.ok(nsh.includes('!include "${__FILEDIR__}\\safe-install-guard.nsh"'));
+  const customInit = nsh.match(/!macro customInit[\s\S]*?!macroend/)[0];
+  assert.equal(customInit.includes('SSAK_PREPARE_INSTALL'), false, '전환 준비는 설치 확정 전 .onInit 에서 하지 않는다');
+  assert.match(guard, /!macro customCheckAppRunning\s+!insertmacro IS_POWERSHELL_AVAILABLE\s+!insertmacro _CHECK_APP_RUNNING\s+!ifndef BUILD_UNINSTALLER\s+!insertmacro SSAK_PREPARE_INSTALL/);
   assert.match(guard, /ReadRegStr \$0 HKCU "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString/);
   assert.match(guard, /SetErrorLevel 87\s+Quit/);
   assert.match(guard, /!macro customRemoveFiles\s+!insertmacro SSAK_RUN_FILE_GUARD RemoveOwned/);

@@ -82,7 +82,6 @@
     StrCpy $hasPerUserInstallation "1"
     !insertmacro setInstallModePerUser
   ${EndIf}
-  !insertmacro SSAK_PREPARE_INSTALL
 !macroend
 
 ; 옛 이름 바로가기가 우리 실행 파일을 가리킬 때만 지운다. 읽지 못하거나 다른 프로그램이면 남긴다.

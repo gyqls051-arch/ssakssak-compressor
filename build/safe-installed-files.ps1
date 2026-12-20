@@ -211,13 +211,15 @@ try {
         $backupBase = Get-BackupBase
         if (Test-Overlap $root $backupBase) { throw 'The backup folder must be outside the installation folder.' }
         $rootExists = Assert-OrdinaryDirectory $root
-        $backupBase = Ensure-SafeDirectory $backupBase
-        $pending = @(Find-PendingJournals $backupBase $root)
+        if ($rootExists) { Assert-NoReparseInTree $root }
+        $pending = @()
+        if ([System.IO.Directory]::Exists($backupBase)) {
+            $pending = @(Find-PendingJournals $backupBase $root)
+        }
         if ($pending.Count -gt 0) {
             Write-Output ("PENDING_RESTORE=" + (Split-Path $pending[0] -Parent))
             exit 2
         }
-        if ($rootExists) { Assert-NoReparseInTree $root }
 
         $records = Read-ManifestRecords $Manifest
         $candidatePaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -252,6 +254,7 @@ try {
             }
         }
 
+        $backupBase = Ensure-SafeDirectory $backupBase
         $leaf = [System.IO.Path]::GetFileName($root)
         if ([string]::IsNullOrWhiteSpace($leaf)) { $leaf = 'app' }
         $leaf = ($leaf -replace '[^0-9A-Za-z가-힣._-]', '_')
@@ -297,12 +300,13 @@ try {
                 files = $filesBackup
                 registry = $registry
             }
-            Write-JsonFile (Join-Path $backupDir 'journal.json') $journal
             [System.IO.File]::Copy($PSCommandPath, (Join-Path $backupDir 'safe-installed-files.ps1'), $true)
             $cmd = @(
                 '@echo off',
-                'powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0safe-installed-files.ps1" -Mode RestoreTransition -Manifest "%~dp0journal.json"',
-                'exit /b %errorlevel%'
+                '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0safe-installed-files.ps1" -Mode RestoreTransition -Manifest "%~dp0journal.json"',
+                'set "RC=%errorlevel%"',
+                'if not "%RC%"=="0" if exist "%~dp0restore-error.txt" type "%~dp0restore-error.txt"',
+                'exit /b %RC%'
             ) -join "`r`n"
             [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore.cmd'), $cmd + "`r`n", [System.Text.Encoding]::ASCII)
             $readme = @(
@@ -316,6 +320,7 @@ try {
                 '원래 설치 폴더: ' + $root
             ) -join "`r`n"
             [System.IO.File]::WriteAllText((Join-Path $backupDir 'README.txt'), $readme + "`r`n", [System.Text.UTF8Encoding]::new($false))
+            Write-JsonFile (Join-Path $backupDir 'journal.json') $journal
             Write-Output "BACKUP_DIR=$backupDir"
         } catch {
             try { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
@@ -356,7 +361,17 @@ try {
         $journalPath = [System.IO.Path]::GetFullPath($Manifest)
         $backupDir = [System.IO.Path]::GetDirectoryName($journalPath)
         $j = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8)
-        if ($j.status -eq 'restored') { exit 0 }
+        if ([string]$j.status -ne 'pending') {
+            $msg = "복구를 거부했습니다: 이 백업은 status=$($j.status) 상태입니다. 복구는 pending 상태의 미완료 전환에만 허용됩니다."
+            try { [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore-error.txt'), $msg + "`n", [System.Text.UTF8Encoding]::new($false)) } catch { }
+            Write-Output $msg
+            Write-Error $msg -ErrorAction Continue
+            exit 3
+        }
+        if ([string]::IsNullOrWhiteSpace([string]$j.backupDir) -or
+            ([System.IO.Path]::GetFullPath([string]$j.backupDir).TrimEnd('\') -ine [System.IO.Path]::GetFullPath($backupDir).TrimEnd('\'))) {
+            throw 'The transition journal backup path does not match its folder.'
+        }
         $root = Get-LocalRoot ([string]$j.installRoot)
         if (Test-Overlap $root $backupDir) { throw 'The backup folder must be outside the installation folder.' }
         if (Assert-OrdinaryDirectory $root) { Assert-NoReparseInTree $root }
@@ -445,6 +460,10 @@ try {
     }
     exit 0
 } catch {
+    $errText = $_.Exception.Message
+    if ($Mode -eq 'RestoreTransition' -and $backupDir -and [System.IO.Directory]::Exists($backupDir)) {
+        try { [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore-error.txt'), $errText + "`n", [System.Text.UTF8Encoding]::new($false)) } catch { }
+    }
     Write-Error $_ -ErrorAction Continue
     exit 1
 }

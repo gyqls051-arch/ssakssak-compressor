@@ -1,3 +1,19 @@
+; electron-builder 는 사용자 include 보다 먼저 addLangs 매크로를 넣는다. 실제 설치 본체에서만
+; 템플릿 CHECK_APP_RUNNING 이 쓰는 getProcessInfo/pid 를 선언해, 설치 스크립트 조각만 따로
+; 컴파일하는 시험(-WX)에서 쓰지 않는 함수·변수 경고가 나지 않게 한다.
+!ifmacrodef addLangs
+  !include "getProcessInfo.nsh"
+  Var pid
+!endif
+
+!macro customCheckAppRunning
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro SSAK_PREPARE_INSTALL
+  !endif
+!macroend
+
 !define SSAK_SAFE_FILE_SCRIPT "${__FILEDIR__}\safe-installed-files.ps1"
 
 !macro SSAK_SET_GUARD_ENV NAME VALUE
@@ -88,6 +104,9 @@
 !macroend
 
 !macro SSAK_PREPARE_INSTALL
+  !ifmacrodef SSAK_PRE_INSTALL_EXTRA_CHECK
+    !insertmacro SSAK_PRE_INSTALL_EXTRA_CHECK
+  !endif
   Push $R6
   StrCpy $R6 "0"
   ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString

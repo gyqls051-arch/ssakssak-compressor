@@ -228,6 +228,38 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
         raw,
       };
     }
+    if (low.includes('ffprobe.exe를 찾을 수 없습니다') || low.includes('ffmpeg.exe를 찾을 수 없습니다') || errorCode === 'MISSING_BINARY') {
+      return {
+        title: '압축에 필요한 프로그램을 찾지 못했어요',
+        cause: '설치 폴더의 ffmpeg · ffprobe 파일이 없거나 지워졌습니다.',
+        next: '프로그램을 다시 설치해 주세요.',
+        raw,
+      };
+    }
+    if (low.includes('입력 파일을 찾을 수 없습니다') || low.includes('enoent') || low.includes('enotdir')) {
+      return {
+        title: '원본 영상 파일을 찾을 수 없어요',
+        cause: '파일이 이동되거나 삭제되었거나, 외장 드라이브 연결이 끊겼을 수 있습니다.',
+        next: '파일 위치를 확인한 뒤 목록에서 지우고 다시 추가해 주세요.',
+        raw,
+      };
+    }
+    if (low.includes('permission denied') || low.includes('eacces') || low.includes('eperm')) {
+      return {
+        title: '원본 영상 파일을 읽을 권한이 없어요',
+        cause: '다른 프로그램이 파일을 잠그고 있거나 읽기 권한이 없습니다.',
+        next: '파일을 쓰는 프로그램을 닫거나, 읽을 수 있는 폴더로 복사한 뒤 다시 시도해 주세요.',
+        raw,
+      };
+    }
+    if (low.includes('정규 동영상 파일만')) {
+      return {
+        title: '동영상 파일이 아니라서 열 수 없어요',
+        cause: '폴더이거나 일반 파일이 아닙니다.',
+        next: '동영상 파일을 선택해 주세요.',
+        raw,
+      };
+    }
     if (low.includes('지원하지 않는 파일 형식')) {
       return {
         title: '지원하지 않는 파일 형식이에요',
@@ -241,6 +273,14 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
         title: '보안상 바로가기/링크 파일은 열 수 없어요',
         cause: '심볼릭 링크로 연결된 파일이나 폴더 경로입니다.',
         next: '원본 동영상 파일이 있는 실제 폴더에서 직접 파일을 선택해 주세요.',
+        raw,
+      };
+    }
+    if (low.includes('invalid data found') || low.includes('moov atom not found') || low.includes('could not find codec parameters')) {
+      return {
+        title: '손상된 영상 파일이라 압축하지 못했어요',
+        cause: '파일 헤더가 손상되었거나 녹화가 비정상 종료되었습니다.',
+        next: '다른 플레이어에서 정상 재생되는지 확인하고, 정상 재생되는 파일로 다시 저장한 뒤 시도해 주세요.',
         raw,
       };
     }
@@ -268,6 +308,14 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
+  if (errorCode === 'MISSING_BINARY' || (low.includes('spawn') && low.includes('ffmpeg'))) {
+    return {
+      title: '압축에 필요한 프로그램을 찾지 못했어요',
+      cause: '설치 폴더의 ffmpeg · ffprobe 파일이 없거나 지워졌습니다.',
+      next: '프로그램을 다시 설치해 주세요.',
+      raw,
+    };
+  }
   if (errorCode === 'ENOENT' || low.includes('입력 파일을 찾을 수 없습니다') || low.includes('enoent')) {
     return {
       title: '원본 영상 파일을 찾을 수 없어요',
@@ -284,7 +332,7 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
-  if (low.includes('permission denied') || low.includes('eacces') || low.includes('eperm') || low.includes('시스템 폴더')) {
+  if (low.includes('permission denied') || low.includes('eacces') || low.includes('eperm') || low.includes('erofs') || low.includes('read-only') || low.includes('시스템 폴더')) {
     return {
       title: '출력 폴더에 저장할 권한이 없어요',
       cause: '읽기 전용 폴더이거나 보호된 시스템 경로입니다.',
@@ -1386,7 +1434,7 @@ cancelBtn.addEventListener('click', async () => {
   if (!running) return;
   const ok = await openConfirmModal({
     title: '진행 중인 압축을 중단할까요?',
-    desc: '현재 압축 중인 파일과 남은 대기 목록의 작업이 중단되며, 미완성 임시 파일은 자동으로 정리됩니다.',
+    desc: '현재 압축 중인 파일을 중단하며, 미완성 임시 파일은 자동으로 정리됩니다. 아직 시작하지 않은 영상은 대기 상태로 남아 나중에 다시 시작할 수 있어요.',
     stayLabel: '계속 압축하기',
     confirmLabel: '압축 중단하기',
   });

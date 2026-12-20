@@ -162,6 +162,8 @@ test('isAllowedExternalUrl enforces strict HTTPS allowlist', () => {
   assert.equal(isAllowedExternalUrl('javascript:alert(1)'), null);
   assert.equal(isAllowedExternalUrl('https://github.com/other/repo/releases'), null);
   assert.equal(isAllowedExternalUrl('https://user:pass@www.offcut.dev/'), null);
+  assert.equal(isAllowedExternalUrl('https://www.offcut.dev:444/'), null);
+  assert.equal(isAllowedExternalUrl('https://github.com:444/gyqls051-arch/ssakssak-compressor/releases'), null);
   assert.equal(isAllowedExternalUrl('https://127.0.0.1/'), null);
   assert.equal(isAllowedExternalUrl('https://ssakkimchi.com/promo.json'), null);
 });
@@ -219,6 +221,31 @@ test('M2: assertTrustedSender accepts install paths containing [], ~, %, Korean,
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }
+});
+
+test('Electron window keeps renderer isolated and routes every IPC request through the sender check', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+  for (const pattern of [
+    /contextIsolation:\s*true/,
+    /nodeIntegration:\s*false/,
+    /sandbox:\s*true/,
+    /webSecurity:\s*true/,
+    /allowRunningInsecureContent:\s*false/,
+    /setWindowOpenHandler\(/,
+    /isSameAppUrl\(url, allowedAppUrl\)/,
+    /setPermissionRequestHandler\(/,
+    /setPermissionCheckHandler\(/,
+  ]) {
+    assert.match(src, pattern);
+  }
+  assert.equal((src.match(/ipcMain\.handle\(/g) || []).length, 1, 'IPC handlers must all go through handleTrusted');
+  assert.match(src, /function handleTrusted[\s\S]{0,200}assertTrustedSender\(event, win, allowedAppUrl\)/);
+  assert.match(src, /ipcMain\.on\('save-jobs-now'[\s\S]{0,200}assertTrustedSender\(event, win, allowedAppUrl\)/);
+  assert.match(src, /shell\.openExternal\(safeUrl\)/);
+
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(html, /script-src 'self'/);
+  assert.match(html, /connect-src 'none'/);
 });
 
 test('Minor 1: readLimitedJson enforces strict byte cap across Content-Length, text, and stream responses', async () => {

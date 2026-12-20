@@ -1,8 +1,10 @@
 'use strict';
 const { readLimitedJson } = require('./security');
 const { plainText } = require('./update-alerts');
+const APP_PACKAGE = require('../package.json');
 
-const OFFICIAL_OWNER = 'gyqls051-arch';
+const OFFICIAL_OWNER = APP_PACKAGE.build.publish.owner;
+const DEFAULT_REPO = APP_PACKAGE.build.publish.repo;
 const MAX_VERSION_RESPONSE_BYTES = 10_000;
 const UPDATE_CHECK_TIMEOUT_MS = 4_000;
 
@@ -52,7 +54,7 @@ function validSha256(value) {
   return typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value);
 }
 
-function decideUpdate(currentVersion, data, { repo = 'ssakssak-compressor' } = {}) {
+function decideUpdate(currentVersion, data, { repo = DEFAULT_REPO } = {}) {
   const releaseUrl = releasePageUrl(repo);
   const notes = plainText(typeof data?.release_notes === 'string' ? data.release_notes : '')
     || plainText(typeof data?.notes === 'string' ? data.notes : '');
@@ -160,7 +162,7 @@ function decideUpdate(currentVersion, data, { repo = 'ssakssak-compressor' } = {
 
 async function checkLatestRelease({
   currentVersion,
-  repo = 'ssakssak-compressor',
+  repo = DEFAULT_REPO,
   fetchImpl = globalThis.fetch,
   timeoutMs = UPDATE_CHECK_TIMEOUT_MS,
 }) {

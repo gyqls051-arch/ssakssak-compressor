@@ -273,7 +273,7 @@ let _encoderCache = null;
 
 function tryEncoder(ffmpegBin, enc) {
   return new Promise((resolve) => {
-    const args = ['-hide_banner', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=128x128:rate=1',
+    const args = ['-hide_banner', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=128x128:rate=1',
       '-c:v', enc, '-f', 'null', '-'];
     const proc = spawn(ffmpegBin, args, { windowsHide: true });
     let settled = false;
@@ -293,7 +293,7 @@ function tryEncoder(ffmpegBin, enc) {
 async function detectEncoders(ffmpegBin) {
   if (_encoderCache) return _encoderCache;
   const list = await new Promise((resolve) => {
-    const proc = spawn(ffmpegBin, ['-hide_banner', '-encoders'], { windowsHide: true });
+    const proc = spawn(ffmpegBin, ['-hide_banner', '-nostdin', '-encoders'], { windowsHide: true });
     let out = '';
     let settled = false;
     const finish = () => {
@@ -758,6 +758,7 @@ class TranscodeJob {
   _runOnce(enc, targetFile, override = null, stage = 'primary') {
     const args = [
       '-hide_banner',
+      '-nostdin',
       '-protocol_whitelist', 'file,pipe',
       ...this.preset.buildArgs({
         input: this.input,

@@ -136,8 +136,8 @@ class TranscodeManager {
       }
 
       const metrics = extractProbeMetrics(info, canonicalInput, this.fsModule);
-      // 길이나 비트레이트로 크기를 정하는 용도인데 파일에 적혀 있지 않으면 직접 잰다.
-      if (info && ((preset.needsDuration && !metrics.duration) || (preset.needsInputBitrate && !metrics.inputBitrate))) {
+      // 길이가 적혀 있지 않으면 크기 맞춤이든 진행률이든 먼저 잰다.
+      if (info && (!metrics.duration || (preset.needsInputBitrate && !metrics.inputBitrate))) {
         onProgress?.({ seconds: 0, ratio: 0, stage: 'measure', message: '길이가 적혀 있지 않아 직접 재고 있어요' });
         if (!metrics.duration) {
           metrics.duration = await this.measureDurationImpl(ffmpegBin, canonicalInput, { signal: abortController.signal });

@@ -105,7 +105,9 @@ test('설치 스크립트: 포장 목록 제거와 해시 확인 자기 제거�
   const guard = fs.readFileSync(path.join(root, 'build', 'safe-install-guard.nsh'), 'utf8');
   const hooks = fs.readFileSync(path.join(root, 'scripts', 'build-hooks.js'), 'utf8');
   assert.ok(nsh.includes('!include "${__FILEDIR__}\\safe-install-guard.nsh"'));
-  assert.match(nsh, /!macro customInit[\s\S]*!insertmacro SSAK_CHECK_INSTALL_DESTINATION\s+!macroend/);
+  assert.match(nsh, /!macro customInit[\s\S]*!insertmacro SSAK_PREPARE_INSTALL\s+!macroend/);
+  assert.match(nsh, /!macro customInstall[\s\S]*!insertmacro SSAK_FINISH_TRANSITION/);
+  assert.match(guard, /!macro SSAK_PREPARE_INSTALL[\s\S]*PrepareTransition[\s\S]*SSAK_SUSPEND_OLD_UNINSTALLER/);
   assert.ok(!nsh.includes('RMDir /r'));
   assert.ok(guard.includes('-ExecutionPolicy Bypass'));
   assert.ok(guard.includes('${StdUtils.HashFile} $R8 "SHA2-256" "$EXEPATH"'));

@@ -587,8 +587,9 @@ test('installer stays current-user only and cleans legacy shortcuts through buil
   assert.equal(buildConfig.nsis.include, undefined);
   assert.equal(buildConfig.afterPack, undefined);
   const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
-  assert.match(nsh, /!macro customInstallMode[\s\S]*?StrCpy \$isForceCurrentInstall "1"[\s\S]*?!macroend/);
-  assert.match(nsh, /!macro customInit[\s\S]*!ifndef SSAK_CUSTOM_INSTALL_MODE_USED[\s\S]*!error[\s\S]*HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*\$\{isForAllUsers\}[\s\S]*\$\{UAC_IsAdmin\}[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser/);
+  assert.match(nsh, /!macro customInstallMode\s+StrCpy \$isForceCurrentInstall "1"\s+!macroend/);
+  assert.match(nsh, /!macro customInit[\s\S]*ReadRegStr \$0 HKLM "\$\{UNINSTALL_REGISTRY_KEY\}" UninstallString[\s\S]*예전에 모든 사용자용으로 설치한 싹싹압축기가 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$\{isForAllUsers\}[\s\S]*이 앱은 지금 사용자용으로만 설치할 수 있어요[\s\S]*SetErrorLevel \$\{SSAK_EXIT_PER_MACHINE\}[\s\S]*Quit[\s\S]*\$installMode == "all"[\s\S]*!insertmacro setInstallModePerUser/);
+  assert.doesNotMatch(nsh, /\$\{UAC_IsAdmin\}/);
   assert.doesNotMatch(nsh, /HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
   assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);

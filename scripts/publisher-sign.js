@@ -83,8 +83,12 @@ function parseGhVersion(text) {
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
 }
 
+function ghCommand() {
+  return process.env.GH_PATH || 'gh'
+}
+
 function requireGhVersion() {
-  const run = spawnSync('gh', ['--version'], { encoding: 'utf8', windowsHide: true })
+  const run = spawnSync(ghCommand(), ['--version'], { encoding: 'utf8', windowsHide: true })
   if (run.error || run.status !== 0) throw new Error('gh 명령을 실행하지 못했습니다. GitHub CLI(gh) 2.102.0 이상을 설치하고 로그인한 뒤 다시 하세요.')
   const v = parseGhVersion(`${run.stdout || ''}\n${run.stderr || ''}`)
   if (!v) throw new Error('gh 버전을 확인하지 못했습니다. GitHub CLI(gh) 2.102.0 이상이 필요합니다.')
@@ -127,7 +131,7 @@ function main() {
     if (tagCommit.status !== 0 || !sourceCommit) throw new Error(`이 저장소에 v${String(a.version)} 태그가 없습니다. 태그를 가져온 뒤 다시 하세요`)
     if (sourceCommit !== String(a.source)) throw new Error(`--source 가 v${String(a.version)} 태그의 커밋(${sourceCommit.slice(0, 12)})과 다릅니다`)
     requireGhVersion()
-    const attest = spawnSync('gh', ['attestation', 'verify', String(a.setup), '--repo', config.repository,
+    const attest = spawnSync(ghCommand(), ['attestation', 'verify', String(a.setup), '--repo', config.repository,
       '--signer-workflow', `${config.repository}/.github/workflows/release.yml`,
       '--source-ref', `refs/tags/v${String(a.version)}`, '--source-digest', sourceCommit,
       '--deny-self-hosted-runners'], { encoding: 'utf8', windowsHide: true })

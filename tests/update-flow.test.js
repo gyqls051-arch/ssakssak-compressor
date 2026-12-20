@@ -34,7 +34,7 @@ function setup(t, { busy = null, exits = false } = {}) {
   const sent = [];
   let quits = 0;
   const ctx = { served, spawned, sent, busy, exits, installDir, dir, get quits() { return quits; } };
-  ctx.flow = new UpdateFlow({
+  ctx.options = {
     product, current: '1.0.0', root: path.join(dir, 'updates'), execPath: path.join(installDir, 'app.exe'), installed: true,
     busyReason: () => ctx.busy,
     quit: () => { quits += 1; },
@@ -57,7 +57,8 @@ function setup(t, { busy = null, exits = false } = {}) {
       confirmMs: 30,
       freeSpace: () => 1e12,
     },
-  });
+  };
+  ctx.flow = new UpdateFlow(ctx.options);
   return ctx;
 }
 
@@ -72,6 +73,7 @@ test('받아서 확인한 설치 파일을 /S --updated --force-run 으로 실�
   assert.equal(c.quits, 1);
   assert.ok(c.sent.some(([name, p]) => name === 'update-progress' && p.percent === 100));
   assert.equal(pu.readState(path.join(c.dir, 'updates')).installing, '2.0.0');
+  assert.equal(c.flow.handedOff, true); // 앱이 닫히기 전까지 새 압축을 시작하지 않는 표시
 });
 
 test('공개키가 비어 있으면 아무것도 하지 않고 다운로드 페이지로 돌린다', async (t) => {
@@ -153,4 +155,49 @@ test('다음 시작: 완료 표시가 지금 버전과 같으면 done, 아니면
 
   const none = setup(t);
   assert.equal(none.flow.reconcile().kind, 'none');
+});
+
+test('저장 공간이 모자라면 얼마가 더 필요한지 알리고 받지도 실행하지도 않는다', async (t) => {
+  const c = setup(t);
+  c.flow.updater.deps.installedBytes = () => 100 * 1024 * 1024;
+  c.flow.updater.deps.freeSpace = () => 50 * 1024 * 1024;
+  const result = await c.flow.updateNow('2.0.0');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'disk_full');
+  assert.match(result.message, /드라이브에 약 \d+(\.\d)?(MB|GB) 더 필요해요/);
+  assert.equal(c.spawned.length, 0);
+  assert.equal(c.quits, 0);
+});
+
+test('설치 직전 공간 부족: 받아 둔 파일은 남기고 다시 설치할 수 있게 둔다', async (t) => {
+  const c = setup(t);
+  const download = c.flow.updater.download.bind(c.flow.updater);
+  c.flow.updater.download = async (...args) => {
+    const file = await download(...args);
+    c.flow.updater.deps.freeSpace = () => 10; // 받은 뒤 다른 프로그램이 공간을 채웠다
+    return file;
+  };
+  c.flow.updater.deps.installedBytes = () => 1024;
+  const result = await c.flow.updateNow('2.0.0');
+  assert.equal(result.code, 'disk_full');
+  assert.equal(result.canReinstall, true);
+  assert.equal(c.spawned.length, 0);
+});
+
+test('설치가 실패한 채 앱이 다시 켜지면: 안내(unfinished)가 나오고, 더 새 버전 확인과 다시 설치하기가 모두 된다', async (t) => {
+  const c = setup(t);
+  assert.equal((await c.flow.updateNow('2.0.0')).ok, true); // 설치 프로그램이 떴지만 파일을 못 바꾸고 끝났다(완료 표시 없음)
+  assert.equal(c.quits, 1);
+  const next = new UpdateFlow(c.options); // 같은 옛 버전으로 다시 켠다
+  const outcome = next.reconcile();
+  assert.deepEqual([outcome.kind, outcome.version, outcome.canReinstall], ['unfinished', '2.0.0', true]);
+  // 그동안 더 새 버전이 올라왔다: 시작할 때의 확인은 계속되고 새 버전으로 바로 갈 수 있다
+  c.served[channel] = manifest('3.0.0');
+  c.served[asset('3.0.0')] = setupBytes;
+  assert.equal((await next.updateNow('3.0.0')).ok, true);
+  assert.equal(path.basename(c.spawned.at(-1).file), 'Test-Setup.exe');
+  // 새 버전이 없었다면 받아 둔 설치 파일로 다시 설치한다
+  const again = new UpdateFlow(c.options);
+  again.reconcile();
+  assert.equal(again.canReinstall(), true);
 });

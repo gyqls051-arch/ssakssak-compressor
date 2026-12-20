@@ -742,6 +742,10 @@ handleTrusted('assess-fit', (_e, args) => {
 });
 
 handleTrusted('transcode', async (e, payload) => {
+  // 설치 프로그램을 띄운 뒤 앱이 닫히기까지의 짧은 틈에 압축을 시작하면 끊기므로 시작하지 않는다
+  if (updateFlow.handedOff) {
+    return { ok: false, cancelled: false, code: 'UPDATING', phase: 'input', message: '업데이트를 마치는 중이라 지금은 압축을 시작할 수 없어요. 앱이 다시 켜지면 눌러 주세요.' };
+  }
   const result = await jobManager.transcode(payload, {
     onProgress: (p) => {
       if (!e.sender.isDestroyed()) e.sender.send('progress', p);

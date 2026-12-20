@@ -285,6 +285,58 @@ test('finished card keeps the real result size and shows the check-playback note
   assert.match(document.querySelector('#summaryText').textContent, /2개는 카드의 안내를 읽고/);
 });
 
+test('first screen selects the first preset and waits for files before enabling start', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  const base = await ssak.presets();
+  ssak.presets = async () => ({ ...base, persistedJobs: [], settings: {} });
+  await boot(document, ssak);
+  assert.equal(document.querySelector('#go').disabled, true);
+  const tiles = document.querySelector('#presetTiles').children;
+  assert.equal(tiles.length, 1);
+  assert.equal(tiles[0].children[0].checked, true);
+  assert.equal(document.querySelector('#dropTitle').textContent, '동영상을 여기로\n끌어다 놓으세요');
+  assert.match(document.querySelector('#actionHint').textContent, /_압축/);
+});
+
+test('dropping files adds the allowed ones and tells the user how many were refused', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  const base = await ssak.presets();
+  ssak.presets = async () => ({ ...base, persistedJobs: [] });
+  ssak.pathForFile = (file) => file?.path || null;
+  ssak.registerInputs = async (paths) => paths.filter((p) => p.endsWith('.mp4'));
+  const api = await boot(document, ssak);
+
+  document.dispatch('drop', {
+    dataTransfer: { files: [{ path: 'G:\\media\\a.mp4' }, { path: 'G:\\media\\note.txt' }] },
+  });
+  await tick(5);
+  assert.equal(api.getQueue().length, 1);
+  assert.equal(api.getQueue()[0].path, 'G:\\media\\a.mp4');
+  assert.match(document.querySelector('#summaryText').textContent, /1개는 열 수 있는 동영상이 아니라서/);
+});
+
+test('long Korean file names stay whole in the card and in the result path', async () => {
+  const { document, ssak } = finishedSetup({
+    transcode: async (args) => ({ ok: true, output: args.input.replace(/\.mp4$/, '_압축.mp4'), outSize: 500, inputSize: 1000 }),
+  });
+  const base = await ssak.presets();
+  ssak.presets = async () => ({ ...base, persistedJobs: [] });
+  const api = await boot(document, ssak);
+
+  const longName = '아주 긴 한글 파일 이름 ' + '가나다라마바사아자차카타파하'.repeat(4) + ' 최종본.mp4';
+  const longPath = `G:\\media\\${longName}`;
+  api.addFiles([longPath]);
+  await tick(5);
+  const [item] = api.getQueue();
+  assert.equal(item.path, longPath);
+  assert.equal(item.el.attributes.get('aria-label'), longName);
+
+  await api.runBatch();
+  assert.equal(item.state, '완료');
+  assert.equal(item.output, longPath.replace(/\.mp4$/, '_압축.mp4'));
+  assert.equal(item.refs.sizes.hidden, false);
+});
+
 test('truncated source shows the measured lengths and stays retryable', async () => {
   const { document, ssak } = finishedSetup({
     transcode: async () => ({ ok: false, code: 'INPUT_TRUNCATED', message: '원본 손상', expected: 10, actual: 4 }),
@@ -311,6 +363,57 @@ test('a source removed after it was added is reported as missing', async () => {
   assert.equal(item.errorInfo.title, '원본 영상 파일을 찾을 수 없어요');
   assert.match(item.errorInfo.cause, /이동하거나 삭제/);
   assert.match(item.errorInfo.next, /다시 추가/);
+});
+
+test('probe failures explain missing files, unreadable files and corrupt videos instead of blaming the codec', async () => {
+  const cases = [
+    {
+      probeError: '입력 파일을 찾을 수 없습니다',
+      title: '원본 영상 파일을 찾을 수 없어요',
+      next: /다시 추가/,
+    },
+    {
+      probeError: "EACCES: permission denied, open 'G:\\\\media\\\\a.mp4'",
+      title: '원본 영상 파일을 읽을 권한이 없어요',
+      next: /복사/,
+    },
+    {
+      probeError: 'G:\\media\\a.mp4: Invalid data found when processing input',
+      title: '손상된 영상 파일이라 압축하지 못했어요',
+      next: /정상 재생/,
+    },
+    {
+      probeError: 'ffprobe.exe를 찾을 수 없습니다 (resources/bin)',
+      title: '압축에 필요한 프로그램을 찾지 못했어요',
+      next: /다시 설치/,
+    },
+  ];
+  for (const { probeError, title, next } of cases) {
+    const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+    ssak.probe = async () => { throw new Error(probeError); };
+    const api = await boot(document, ssak);
+    await api.runBatch();
+    const [item] = api.getQueue();
+    assert.equal(item.state, '실패');
+    assert.equal(item.errorInfo.title, title, probeError);
+    assert.match(item.errorInfo.next, next, probeError);
+  }
+});
+
+test('disk full and missing encoder binaries are reported as such, not as a missing source', async () => {
+  const full = finishedSetup({
+    transcode: async () => ({ ok: false, message: "ENOSPC: no space left on device, write 'G:\\\\media\\\\.ssak_tmp_1.mp4'" }),
+  });
+  const fullApi = await boot(full.document, full.ssak);
+  await fullApi.runBatch();
+  assert.equal(fullApi.getQueue()[0].errorInfo.title, '저장 공간이 부족해 압축을 마치지 못했어요');
+
+  const missingBin = finishedSetup({
+    transcode: async () => ({ ok: false, code: 'ENOENT', message: 'spawn C:\\app\\ffmpeg.exe ENOENT' }),
+  });
+  const binApi = await boot(missingBin.document, missingBin.ssak);
+  await binApi.runBatch();
+  assert.equal(binApi.getQueue()[0].errorInfo.title, '압축에 필요한 프로그램을 찾지 못했어요');
 });
 
 test('failed card and settings offer to report without handing over anything', async () => {
@@ -463,10 +566,37 @@ test('screen bundles its own font, icons and licence and asks nothing from outsi
   assert.equal(pkg.name, 'ssakssak-video-compressor');
   assert.equal(pkg.build.nsis.shortcutName, '싹싹압축기');
   assert.equal(pkg.build.productName, '싹싹압축기');
-  // 실행 파일 이름은 그대로 둔다. 작업 표시줄에 고정한 아이콘이 이 파일을 가리킨다.
-  assert.equal(pkg.build.win.executableName, '싹싹김치 비디오 압축기');
+  // 실행 파일 이름도 화면과 같은 이름을 쓴다. 옛 이름은 설치 관리자가 정리한다.
+  assert.equal(pkg.build.win.executableName, '싹싹압축기');
   assert.match(html, /<title>싹싹압축기<\/title>/);
   for (const file of [pkg.build.win.icon, pkg.build.nsis.installerSidebar, pkg.build.nsis.installerHeader]) assert.ok(fs.existsSync(path.join(root, file)), file);
+});
+
+test('installer cleans up the old executable and shortcuts only when they belong to this app', () => {
+  const root = path.join(__dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.equal(pkg.build.nsis.include, 'build/installer.nsh');
+  const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
+  assert.match(nsh, /!macro customInstall/);
+  assert.match(nsh, /싹싹김치 비디오 압축기\.exe/);
+  assert.match(nsh, /싹싹김치 비디오 압축기\.lnk|SSAK_LEGACY_SHORTCUT_NAME/);
+  // 바로가기는 실제 대상 경로를 읽어 비교한 뒤에만 지운다.
+  assert.match(nsh, /ssakLinkPointsTo/);
+  assert.match(nsh, /WinShell::UninstShortcut/);
+  // 옛 실행 파일은 파일 속성의 제품 이름이 우리 앱일 때만 지운다.
+  assert.match(nsh, /VerQueryValueW/);
+  assert.match(nsh, /SSAK_LEGACY_PRODUCT_NAME/);
+  assert.match(nsh, /SSAK_CURRENT_PRODUCT_NAME/);
+  assert.match(nsh, /ssakDeleteOldExeIfOurs/);
+});
+
+test('installer packages only the FFmpeg binaries and licence it needs', () => {
+  const root = path.join(__dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const bin = pkg.build.extraResources.find((entry) => entry && entry.from === 'resources/bin');
+  assert.ok(bin);
+  assert.deepEqual(bin.filter, ['ffmpeg.exe', 'ffprobe.exe', 'LICENSE.txt']);
+  assert.equal(bin.filter.includes('ffmpeg-provenance.json'), false);
 });
 
 // 120개를 넣고 분석을 손으로 하나씩 끝내 본다.

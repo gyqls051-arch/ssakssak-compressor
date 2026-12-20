@@ -204,6 +204,59 @@ test('TranscodeJob chooses a new output name instead of overwriting a foreign fi
   }
 });
 
+test('ffmpeg receives tricky file names as one literal argument and is never run through a shell', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-args-'));
+  try {
+    const trickyName = `a & b 'c' ; $(echo hi) %PATH% ^ ! @ # [x] {y} ~ + = , 한글.mp4`;
+    const input = path.join(dir, trickyName);
+    fs.writeFileSync(input, Buffer.alloc(1024));
+    const output = reserveOutputPath({ dir, baseName: 'out', ext: '.mp4' });
+    const calls = [];
+
+    const spawnImpl = (_bin, args, options) => {
+      calls.push({ args, options });
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.pid = 99123;
+      proc.exitCode = null;
+      proc.signalCode = null;
+      proc.kill = () => { proc.signalCode = 'SIGTERM'; setImmediate(() => proc.emit('close', null)); };
+      setImmediate(() => {
+        fs.writeFileSync(args[args.length - 1], 'encoded');
+        proc.stderr.emit('data', Buffer.from('time=00:00:01.00 bitrate=100kbits/s\n'));
+        proc.emit('close', 0);
+      });
+      return proc;
+    };
+
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      spawnImpl,
+    });
+    const result = await job.run();
+
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 1);
+    const { args, options } = calls[0];
+    assert.equal(options.shell, undefined);
+    assert.equal(options.windowsHide, true);
+    assert.equal(args.includes('-nostdin'), true);
+    const inputIndex = args.indexOf('-i');
+    assert.ok(inputIndex >= 0);
+    assert.equal(args[inputIndex + 1], input);
+    assert.equal(args.filter((arg) => arg.includes(trickyName)).length, 1);
+    assert.match(args[args.length - 1], /^.*\.ssak_tmp_\d+_[0-9a-f]{12}\.mp4$/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('TranscodeJob cancellation does not delete a foreign file at the default output path', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-cancel-foreign-'));
   try {

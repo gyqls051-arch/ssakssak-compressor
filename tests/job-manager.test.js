@@ -199,6 +199,47 @@ test('M3 real FFmpeg E2E: closing/cancelling mid-transcode leaves 0 new files in
   }
 });
 
+test('missing duration is measured before encoding so progress works for every preset', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-measure-progress-'));
+  try {
+    const input = path.join(dir, 'recording.webm');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const progress = [];
+    let seenDuration = null;
+    let measureCalls = 0;
+
+    const manager = new TranscodeManager({
+      getBinaries: () => ({ ffmpegBin: 'fake-ffmpeg', ffprobeBin: 'fake-ffprobe' }),
+      getEncoders: async () => ['libopenh264'],
+      runFfprobeImpl: async () => ({ format: { duration: '0', bit_rate: '0', size: '4096' }, streams: [] }),
+      measureDurationImpl: async () => { measureCalls++; return 12; },
+      TranscodeJobClass: class FakeJob {
+        constructor({ output, duration }) {
+          this.output = output;
+          seenDuration = duration;
+        }
+        async run() {
+          fs.writeFileSync(this.output, Buffer.alloc(1024));
+          return { ok: true, cancelled: false, output: this.output, outSize: 1024 };
+        }
+        cancel() {}
+        cleanupSync() {}
+      },
+    });
+
+    const res = await manager.transcode(
+      { input, presetKey: 'web-720p' },
+      { onProgress: (p) => progress.push(p) },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(measureCalls, 1);
+    assert.equal(seenDuration, 12);
+    assert.ok(progress.some((p) => p.stage === 'measure'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('M5: failing file named "출장취소.mp4" returns structured failure (cancelled=false), NOT user cancellation', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-m5-name-'));
   try {

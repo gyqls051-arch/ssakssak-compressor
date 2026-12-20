@@ -31,7 +31,12 @@
     "extraResources": [
       {
         "from": "resources/bin",
-        "to": "bin"
+        "to": "bin",
+        "filter": [
+          "ffmpeg.exe",
+          "ffprobe.exe",
+          "LICENSE.txt"
+        ]
       },
       {
         "from": "resources/brand",
@@ -54,10 +59,11 @@
     "win": {
       "target": "nsis",
       "icon": "resources/brand/app.ico",
-      "executableName": "싹싹김치 비디오 압축기"
+      "executableName": "싹싹압축기"
     },
     "nsis": {
       "oneClick": false,
+      "include": "build/installer.nsh",
       "allowToChangeInstallationDirectory": true,
       "artifactName": "SsakSsak-Compressor-Setup.${ext}",
       "installerIcon": "resources/brand/app.ico",

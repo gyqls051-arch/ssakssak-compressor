@@ -41,8 +41,9 @@ const {
   formatUpdateNotice,
 } = require('./update-alerts');
 
-const APP_REPO = 'ssakssak-compressor';
-const APP_ID = 'com.ssakkimchi.compressor'; // package.json build.appId 와 같아야 작업 표시줄에서 한 묶음이 된다
+const APP_PACKAGE = require('../package.json');
+const APP_REPO = APP_PACKAGE.build.publish.repo;
+const APP_ID = APP_PACKAGE.build.appId; // package.json build.appId 와 같아야 작업 표시줄에서 한 묶음이 된다
 // app.setName 은 부르지 않는다. 설정 폴더 이름이 바뀌어 기존 사용자의 목록과 설정이 끊긴다.
 const TITLEBAR_HEIGHT = 52;
 
@@ -381,6 +382,12 @@ function handleTrusted(channel, fn) {
   });
 }
 
+function abortActiveProbes() {
+  for (const controller of activeProbeControllers) {
+    try { controller.abort(); } catch { /* ignore */ }
+  }
+}
+
 function createWindow() {
   const indexPath = path.join(__dirname, '..', 'index.html');
   let canonicalIndex = path.resolve(indexPath);
@@ -444,12 +451,9 @@ function createWindow() {
     const active = jobManager.isBusy() || batchRunning;
     if (!active) return;
 
-    if (forceClosing) {
-      if (jobManager.isBusy()) {
-        event.preventDefault();
-      }
-      return;
-    }
+    // 사용자가 이미 '중단하고 닫기'를 골랐거나 앱이 종료 중이면 창을 닫는다.
+    // 남은 정리는 window-all-closed 와 before-quit 가 맡는다.
+    if (forceClosing) return;
 
     event.preventDefault();
     if (closeDialogOpen) return;
@@ -534,6 +538,7 @@ if (gotSingleInstanceLock) {
   });
 
   app.on('before-quit', (event) => {
+    abortActiveProbes();
     if (jobManager.isBusy() && !quitCleanupDone) {
       event.preventDefault();
       forceClosing = true;
@@ -549,6 +554,7 @@ if (gotSingleInstanceLock) {
 
   app.on('window-all-closed', () => {
     batchRunning = false;
+    abortActiveProbes();
     if (jobManager.isBusy()) {
       jobManager.cancelAndWait(5000).finally(() => {
         if (process.platform !== 'darwin') app.quit();
@@ -576,7 +582,7 @@ handleTrusted('presets', () => ({
 handleTrusted('select-files', async () => {
   const r = await dialog.showOpenDialog(win, {
     properties: ['openFile', 'multiSelections'],
-    filters: [{ name: '동영상', extensions: ['mp4', 'mkv', 'mov', 'avi', 'webm', 'm4v', 'wmv', 'flv', 'ts', 'mts', 'm2ts', 'mpg', 'mpeg'] }],
+    filters: [{ name: '동영상', extensions: [...ALLOWED_MEDIA_EXTS].map((ext) => ext.slice(1)) }],
   });
   if (r.canceled) return [];
   const selected = r.filePaths.map((filePath) => rememberUserSelectedInput(filePath, { persist: false })).filter(Boolean);

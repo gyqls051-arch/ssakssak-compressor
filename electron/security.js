@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
+const APP_PACKAGE = require('../package.json');
 
 const ALLOWED_MEDIA_EXTS = new Set([
   '.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v',
@@ -16,7 +17,7 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'www.offcut.dev',
 ]);
 
-const OFFICIAL_RELEASES_PATH_PREFIX = '/gyqls051-arch/ssakssak-compressor/releases';
+const OFFICIAL_RELEASES_PATH_PREFIX = `/${APP_PACKAGE.build.publish.owner}/${APP_PACKAGE.build.publish.repo}/releases`;
 
 function normalizePathKey(p, platform = process.platform) {
   const resolved = path.resolve(p);
@@ -302,6 +303,7 @@ function isAllowedExternalUrl(rawUrl) {
   }
   if (u.protocol !== 'https:') return null;
   if (u.username || u.password) return null;
+  if (u.port) return null;
 
   const host = u.hostname.toLowerCase();
   if (ALLOWED_EXTERNAL_HOSTS.has(host)) {

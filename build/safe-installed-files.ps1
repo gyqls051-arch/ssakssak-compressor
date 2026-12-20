@@ -305,6 +305,10 @@ try {
                 $env:SSAK_INSTALL_GUARD_UNINSTALL_KEY_2
             )
             $registry = @(Read-RegistrySnapshot $regKeys)
+            $packageRecords = @()
+            foreach ($record in $records) {
+                $packageRecords += [pscustomobject]@{ path = (Get-ValidatedRelative ([string]$record.path)); sha256 = ([string]$record.sha256).ToLowerInvariant() }
+            }
             $journal = [pscustomobject]@{
                 version = 1
                 status = 'pending'
@@ -312,8 +316,10 @@ try {
                 backupDir = $backupDir
                 createdAt = (Get-Date).ToString('o')
                 files = $filesBackup
+                package = $packageRecords
                 newFiles = $newFiles
                 newUninstaller = $newUninstaller
+                uninstallerName = $(if ($unName -match '[\\/:]') { '' } else { $unName })
                 registry = $registry
             }
             [System.IO.File]::Copy($PSCommandPath, (Join-Path $backupDir 'safe-installed-files.ps1'), $true)
@@ -322,6 +328,7 @@ try {
                 '"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0safe-installed-files.ps1" -Mode RestoreTransition -Manifest "%~dp0journal.json"',
                 'set "RC=%errorlevel%"',
                 'if not "%RC%"=="0" if exist "%~dp0restore-error.txt" type "%~dp0restore-error.txt"',
+                'if exist "%~dp0restore-conflicts.txt" type "%~dp0restore-conflicts.txt"',
                 'exit /b %RC%'
             ) -join "`r`n"
             [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore.cmd'), $cmd + "`r`n", [System.Text.Encoding]::ASCII)
@@ -391,31 +398,77 @@ try {
         $root = Get-LocalRoot ([string]$j.installRoot)
         if (Test-Overlap $root $backupDir) { throw 'The backup folder must be outside the installation folder.' }
         if (Assert-OrdinaryDirectory $root) { Assert-NoReparseInTree $root }
+        $conflictList = [System.Collections.Generic.List[string]]::new()
+        $packageMap = @{}
+        if ($null -ne $j.package) {
+            foreach ($pr in $j.package) {
+                try { $pRel = Get-ValidatedRelative ([string]$pr.path); $packageMap[$pRel.ToLowerInvariant()] = ([string]$pr.sha256).ToLowerInvariant() } catch { }
+            }
+        }
+        $uninstallerName = [string]$j.uninstallerName
+        if ([string]::IsNullOrWhiteSpace($uninstallerName)) { $uninstallerName = [string]$j.newUninstaller }
+        $backedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        if ($null -ne $j.files) {
+            foreach ($b in $j.files) {
+                $bRel = Get-ValidatedRelative ([string]$b.path)
+                [void]$backedPaths.Add($bRel)
+                $bSrc = Join-Path (Join-Path $backupDir 'files') ($bRel.Replace('/', '\'))
+                if (-not [System.IO.File]::Exists($bSrc)) { throw "Backup file is missing: $bRel" }
+                $bAttrs = [System.IO.File]::GetAttributes($bSrc)
+                if (($bAttrs -band [System.IO.FileAttributes]::ReparsePoint) -or ($bAttrs -band [System.IO.FileAttributes]::Directory)) { throw "Backup entry is unsafe: $bRel" }
+                if ((Get-Sha256Hex $bSrc) -ne ([string]$b.sha256).ToLowerInvariant()) { throw "Backup file hash mismatch: $bRel" }
+            }
+        }
+
         if ($null -ne $j.files) {
         foreach ($record in $j.files) {
             $rel = Get-ValidatedRelative ([string]$record.path)
+            $oldHash = ([string]$record.sha256).ToLowerInvariant()
             $src = Join-Path (Join-Path $backupDir 'files') ($rel.Replace('/', '\'))
             if (-not [System.IO.File]::Exists($src)) { throw "Backup file is missing: $rel" }
             $srcAttrs = [System.IO.File]::GetAttributes($src)
             if (($srcAttrs -band [System.IO.FileAttributes]::ReparsePoint) -or ($srcAttrs -band [System.IO.FileAttributes]::Directory)) { throw "Backup entry is unsafe: $rel" }
-            if ((Get-Sha256Hex $src) -ne ([string]$record.sha256).ToLowerInvariant()) { throw "Backup file hash mismatch: $rel" }
+            if ((Get-Sha256Hex $src) -ne $oldHash) { throw "Backup file hash mismatch: $rel" }
             $dest = Join-Path $root ($rel.Replace('/', '\'))
             [void](Ensure-SafeDirectory ([System.IO.Path]::GetDirectoryName($dest)))
-            if ([System.IO.Directory]::Exists($dest)) { throw "Restore target is a directory: $rel" }
+            $leafName = [System.IO.Path]::GetFileName($rel.Replace('/', '\'))
+            $isUninstallerPath = (-not [string]::IsNullOrWhiteSpace($uninstallerName)) -and [string]::Equals($leafName, $uninstallerName, [System.StringComparison]::OrdinalIgnoreCase)
+            if ([System.IO.Directory]::Exists($dest)) {
+                $conflictList.Add("KEPT existing directory instead of overwriting with backup: $rel")
+                continue
+            }
             if ([System.IO.File]::Exists($dest)) {
                 $destAttrs = [System.IO.File]::GetAttributes($dest)
-                if ($destAttrs -band [System.IO.FileAttributes]::ReparsePoint) { throw "Restore target is a link: $rel" }
+                if ($destAttrs -band [System.IO.FileAttributes]::ReparsePoint) {
+                    $conflictList.Add("KEPT linked path instead of restoring: $rel")
+                    continue
+                }
+                $currentHash = Get-Sha256Hex $dest
+                if ($currentHash -eq $oldHash) { continue }
+                if ($isUninstallerPath) {
+                    $conflictList.Add("KEPT current file at uninstaller path (user edit or unknown origin): $rel")
+                    continue
+                }
+                $newHash = ''
+                if ($packageMap.ContainsKey($rel.ToLowerInvariant())) { $newHash = [string]$packageMap[$rel.ToLowerInvariant()] }
+                if ([string]::IsNullOrWhiteSpace($newHash) -or ($currentHash -ne $newHash)) {
+                    $conflictList.Add("KEPT user-edited/unknown current file; old copy remains in backup: $rel")
+                    continue
+                }
             }
             $tmp = "$dest.restore-$PID.tmp"
-            [System.IO.File]::Copy($src, $tmp, $true)
-            if ([System.IO.File]::Exists($dest)) {
-                [System.IO.File]::Copy($tmp, $dest, $true)
-                [System.IO.File]::Delete($tmp)
-            } else { [System.IO.File]::Move($tmp, $dest) }
+            try {
+                [System.IO.File]::Copy($src, $tmp, $true)
+                if ([System.IO.File]::Exists($dest)) {
+                    [System.IO.File]::Copy($tmp, $dest, $true)
+                    [System.IO.File]::Delete($tmp)
+                } else { [System.IO.File]::Move($tmp, $dest) }
+            } catch {
+                if ([System.IO.File]::Exists($tmp)) { try { [System.IO.File]::Delete($tmp) } catch { } }
+                $conflictList.Add("KEPT current file because restore write failed ($($_.Exception.Message)); old copy remains in backup: $rel")
+            }
         }
         }
-        $backedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-        if ($null -ne $j.files) { foreach ($b in $j.files) { [void]$backedPaths.Add([string]$b.path) } }
         if ($null -ne $j.newFiles) {
             foreach ($record in $j.newFiles) {
                 $rel = Get-ValidatedRelative ([string]$record.path)
@@ -433,12 +486,20 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($newUnName) -and $newUnName -notmatch '[\\/:]' -and -not $backedPaths.Contains($newUnName)) {
             $newUnPath = Join-Path $root $newUnName
             if ([System.IO.File]::Exists($newUnPath)) {
-                $attrs = [System.IO.File]::GetAttributes($newUnPath)
-                if (-not ($attrs -band [System.IO.FileAttributes]::ReparsePoint)) { [System.IO.File]::Delete($newUnPath) }
+                $conflictList.Add("KEPT file at newly appeared uninstaller path (never deleted or overwritten): $newUnName")
             }
+        }
+        if ($conflictList.Count -gt 0) {
+            $conflictLines = @('복구 중 충돌을 감지해 양쪽을 보존했습니다. 현재 파일은 그대로 두었고, 설치 전 원본은 이 백업 폴더의 files 안에 있습니다.', '') + @($conflictList)
+            [System.IO.File]::WriteAllText((Join-Path $backupDir 'restore-conflicts.txt'), ($conflictLines -join "`r`n") + "`r`n", [System.Text.UTF8Encoding]::new($false))
+            Write-Output ('RESTORE_CONFLICTS=' + $conflictList.Count)
+        } else {
+            $cf = Join-Path $backupDir 'restore-conflicts.txt'
+            if ([System.IO.File]::Exists($cf)) { [System.IO.File]::Delete($cf) }
         }
         Restore-RegistrySnapshot $j.registry
         $j.status = 'restored'
+        $j | Add-Member -NotePropertyName conflicts -NotePropertyValue @($conflictList) -Force
         $j | Add-Member -NotePropertyName restoredAt -NotePropertyValue ((Get-Date).ToString('o')) -Force
         Write-JsonFile $journalPath $j
         exit 0

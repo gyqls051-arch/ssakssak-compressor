@@ -53,7 +53,9 @@ module.exports = {
   },
   nsis: {
     oneClick: false,
-    allowToChangeInstallationDirectory: true,
+    perMachine: false,
+    allowElevation: false,
+    allowToChangeInstallationDirectory: false,
     artifactName: 'SsakSsak-Compressor-Setup.${ext}',
     installerIcon: 'resources/brand/app.ico',
     uninstallerIcon: 'resources/brand/app.ico',

@@ -99,6 +99,28 @@ function computeTranscodeTimeoutMs(durationSec) {
   return Math.min(MAX_TRANSCODE_TIMEOUT_MS, Math.max(MIN_TRANSCODE_TIMEOUT_MS, computed));
 }
 
+// 켜져 있던 시간만 세는 제한 시계. PC 가 절전에서 깨어나면 잠든 시간을 버리고 처음부터 다시 센다.
+const SLEEP_GAP_MS = 5000;
+function createAwakeTimer(limitMs, onExpire) {
+  const tickMs = Math.min(15000, Math.max(5, Math.ceil(limitMs / 12)));
+  let last = Date.now();
+  let used = 0;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    const gap = now - last;
+    last = now;
+    if (gap < 0 || gap > tickMs + SLEEP_GAP_MS) { used = 0; return; }
+    used += gap;
+    if (used < limitMs) return;
+    clearInterval(timer);
+    onExpire();
+  }, tickMs);
+  return {
+    reset() { last = Date.now(); used = 0; },
+    clear() { clearInterval(timer); },
+  };
+}
+
 function isProcessExited(proc) {
   return !proc || proc.exitCode != null || proc.signalCode != null;
 }
@@ -266,25 +288,20 @@ function measureDuration(ffmpegBin, input, { signal, spawnImpl = spawn, stallTim
       '-map', '0:v:0?', '-map', '0:a:0?', '-c', 'copy', '-f', 'null', '-'], { windowsHide: true });
     let seconds = 0;
     let pending = '';
-    let timer = null;
+    const timer = createAwakeTimer(stallTimeoutMs, () => { terminateProcess(proc); finish(resolve, 0); });
     const finish = (fn, value) => {
-      clearTimeout(timer);
+      timer.clear();
       signal?.removeEventListener('abort', onAbort);
       fn(value);
     };
     const onAbort = () => { terminateProcess(proc); finish(reject, aborted()); };
-    const watch = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { terminateProcess(proc); finish(resolve, 0); }, stallTimeoutMs);
-    };
     const readLine = (line) => {
       const m = /^(?:frame|size)=.*\btime=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(line);
       if (m) seconds = Math.max(seconds, +m[1] * 3600 + +m[2] * 60 + parseFloat(m[3]));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
-    watch();
     proc.stderr.on('data', (chunk) => {
-      watch();
+      timer.reset();
       const lines = (pending + chunk.toString('utf8')).split(/\r\n|\r|\n/);
       pending = lines.pop().slice(-4096);
       lines.forEach(readLine);
@@ -870,27 +887,23 @@ class TranscodeJob {
       let stallTimer = null;
 
       const clearTimers = () => {
-        if (overallTimer) { clearTimeout(overallTimer); overallTimer = null; }
-        if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+        if (overallTimer) { overallTimer.clear(); overallTimer = null; }
+        if (stallTimer) { stallTimer.clear(); stallTimer = null; }
       };
 
-      const resetStallTimer = () => {
-        if (stallTimer) clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => {
-          if (settled) return;
-          this.stalled = true;
-          terminateProcess(this.proc);
-        }, this.stallTimeoutMs);
-      };
+      stallTimer = createAwakeTimer(this.stallTimeoutMs, () => {
+        if (settled) return;
+        this.stalled = true;
+        terminateProcess(this.proc);
+      });
 
       if (Number.isFinite(this.timeoutMs) && this.timeoutMs > 0) {
-        overallTimer = setTimeout(() => {
+        overallTimer = createAwakeTimer(this.timeoutMs, () => {
           if (settled) return;
           this.timedOut = true;
           terminateProcess(this.proc);
-        }, this.timeoutMs);
+        });
       }
-      resetStallTimer();
 
       const finish = (fn, val) => {
         if (settled) return;
@@ -926,7 +939,7 @@ class TranscodeJob {
         }
         // Only reset stall watchdog when encoding progress (time= or frame=) actually advances.
         if (advanced) {
-          resetStallTimer();
+          stallTimer?.reset();
         }
       });
 

@@ -76,6 +76,7 @@ test('startup check mode stays hidden, isolates settings, reports after first sc
     session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
     screen: { getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }] },
     clipboard: { writeText() {} },
+    powerSaveBlocker: { start: () => 1, stop() {} },
   };
 
   const originalResourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');

@@ -143,6 +143,10 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     screen: {
       getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
     },
+    powerSaveBlocker: {
+      start(type) { shellState.blockers = [...(shellState.blockers || []), type]; return shellState.blockers.length; },
+      stop(id) { shellState.stopped = [...(shellState.stopped || []), id]; },
+    },
   };
 
   function trustedEvent() {
@@ -210,6 +214,8 @@ test('main process cancels renderer analysis probes and trusts only proven user/
       input: registered[0],
       presetKey: 'web-720p',
     });
+    assert.deepEqual(shellState.blockers, ['prevent-app-suspension']);
+    assert.deepEqual(shellState.stopped, [1]);
     assert.equal(transcodeResult.ok, true);
     assert.equal(path.basename(transcodeResult.output), 'movie_압축.mp4');
 

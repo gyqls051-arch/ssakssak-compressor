@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard, powerSaveBlocker } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -752,11 +752,18 @@ handleTrusted('transcode', async (e, payload) => {
   if (updateFlow.handedOff) {
     return { ok: false, cancelled: false, code: 'UPDATING', phase: 'input', message: '업데이트를 마치는 중이라 지금은 압축을 시작할 수 없어요. 앱이 다시 켜지면 눌러 주세요.' };
   }
-  const result = await jobManager.transcode(payload, {
-    onProgress: (p) => {
-      if (!e.sender.isDestroyed()) e.sender.send('progress', p);
-    },
-  });
+  // 압축하는 동안 PC 가 저절로 절전에 들어가지 않게 한다. 화면은 꺼져도 된다.
+  const blockerId = powerSaveBlocker.start('prevent-app-suspension');
+  let result;
+  try {
+    result = await jobManager.transcode(payload, {
+      onProgress: (p) => {
+        if (!e.sender.isDestroyed()) e.sender.send('progress', p);
+      },
+    });
+  } finally {
+    powerSaveBlocker.stop(blockerId);
+  }
   if (result?.ok && result.output) {
     rememberProducedOutput(result.output, payload?.input);
   }

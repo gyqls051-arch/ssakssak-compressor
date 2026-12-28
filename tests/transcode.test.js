@@ -771,6 +771,41 @@ test('M6: stall watchdog fires when stderr emits noise without advancing time= o
   }
 });
 
+test('time spent asleep does not count as a stalled encoder', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-sleep-'));
+  const realNow = Date.now;
+  let slept = 0;
+  Date.now = () => realNow() + slept;
+  try {
+    const input = path.join(dir, 'nap.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const output = reserveOutputPath({ dir, baseName: 'nap', ext: '.mp4' });
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(256));
+        setTimeout(() => { slept = 8 * 60 * 60 * 1000; }, 300);
+        setTimeout(() => { proc.exitCode = 0; proc.emit('close', 0); }, 700);
+      },
+    ]);
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'web-720p',
+      duration: 0,
+      encoders: ['libopenh264'],
+      timeoutMs: 60 * 60 * 1000,
+      stallTimeoutMs: 600,
+      spawnImpl,
+    });
+    const result = await job.run();
+    assert.equal(result.output, output);
+  } finally {
+    Date.now = realNow;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('M6: advancing time= resets stall watchdog and unknown/long duration is not cut off at 15m or 6h', async () => {
   // Unknown duration (0 / NaN) must be >= 24h (NOT 15 minutes)
   assert.ok(computeTranscodeTimeoutMs(0) >= 24 * 60 * 60 * 1000);

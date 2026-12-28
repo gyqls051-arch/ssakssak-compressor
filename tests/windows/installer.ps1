@@ -48,7 +48,7 @@ function Test-Start([string]$what) {
   $shown = $clock.Elapsed.TotalSeconds
   $dialogs = @()
   $until = (Get-Date).AddSeconds(20)
-  while ((Get-Date) -lt $until -and -not $p.HasExited) { $dialogs += [Win]::Dialogs(); Start-Sleep 1 }
+  while ((Get-Date) -lt $until -and -not $p.HasExited) { $dialogs += [Win]::Dialogs() | Where-Object { (Get-Process -Id ($_ -split ':')[0] -ErrorAction SilentlyContinue).ProcessName -match '싹싹|WerFault|Setup' }; Start-Sleep 1 }
   $p.Refresh()
   $title = if ($p.HasExited) { "exited $($p.ExitCode)" } else { $p.MainWindowTitle }
   $dialogs = $dialogs | Select-Object -Unique

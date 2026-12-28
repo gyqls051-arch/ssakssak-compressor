@@ -35,7 +35,7 @@ function createMedia(binDir) {
       video: v ? {
         codec: v.codec_name, profile: v.profile, pix: v.pix_fmt, transfer: v.color_transfer || '-',
         width: turned ? v.height : v.width, height: turned ? v.width : v.height, rotation,
-        fps: fraction(v.avg_frame_rate), duration: Number(v.duration || 0), kbps: Math.round(Number(v.bit_rate || 0) / 1000),
+        fps: fraction(v.avg_frame_rate), topFps: Math.max(fraction(v.avg_frame_rate), fraction(v.r_frame_rate)), duration: Number(v.duration || 0), kbps: Math.round(Number(v.bit_rate || 0) / 1000),
       } : null,
       audio: a ? { codec: a.codec_name, rate: Number(a.sample_rate), channels: a.channels, kbps: Math.round(Number(a.bit_rate || 0) / 1000) } : null,
     };
@@ -123,9 +123,9 @@ function createMedia(binDir) {
       fs.unlinkSync(flat);
     },
     phone: (f) => fs.copyFileSync(path.join(__dirname, 'phone-hdr-rotated.mov'), f),
-    odd: (f) => make(...picSrc('641x361', 25, 8), ...snd(8), '-vf', grain, '-pix_fmt', 'yuv420p', '-c:v', 'libvpx-vp9',
+    odd: (f) => make(...picSrc('640x360', 25, 8), ...snd(8), '-vf', `${grain},scale=641:361`, '-pix_fmt', 'yuv420p', '-c:v', 'libvpx-vp9',
       '-b:v', '1500k', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus', '-b:a', '96k', f),
-    hdr: (f) => make(...picSrc('1920x1080', 24, 6), ...snd(6), '-vf', `format=yuv420p10le,${grain}`, '-c:v', 'libvpx-vp9', '-profile:v', '2',
+    hdr: (f) => make(...picSrc('1920x1080', 24, 6), ...snd(6), '-vf', grain, '-pix_fmt', 'yuv420p10le', '-c:v', 'libvpx-vp9', '-profile:v', '2',
       '-b:v', '8M', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1', '-color_primaries', 'bt2020', '-color_trc', 'smpte2084',
       '-colorspace', 'bt2020nc', ...aac('128k'), f),
     silent: (f) => make(...picSrc('1280x720', 30, 10), '-vf', grain, ...h264('5M'), f),

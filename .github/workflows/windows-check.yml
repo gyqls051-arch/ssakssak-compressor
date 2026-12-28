@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         which: [published, fixed]
-        group: [install, presets, limits, flow]
+        group: [install, presets, limits, flow, drives]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,3 +86,32 @@ jobs:
         if: matrix.group != 'install'
         shell: pwsh
         run: node tests/windows/features.cjs --exe "$env:APP_EXE" --group ${{ matrix.group }}
+
+  encoders:
+    name: ${{ matrix.which }} / each encoder
+    runs-on: windows-latest
+    timeout-minutes: 25
+    continue-on-error: ${{ matrix.which == 'published' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [published, fixed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.which == 'published'
+        with:
+          persist-credentials: false
+          ref: v1.0.6
+          path: under-test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned FFmpeg
+        shell: pwsh
+        run: ./scripts/fetch-ffmpeg.ps1
+      - name: Every preset with one encoder at a time
+        shell: pwsh
+        run: node tests/windows/encoders.cjs --code ${{ matrix.which == 'published' && 'under-test' || '.' }}

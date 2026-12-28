@@ -239,14 +239,15 @@ function isPlausibleOutputForInput(inputPath, outputPath) {
   if (inputPath.includes('\0') || outputPath.includes('\0')) return false;
   const ext = path.extname(outputPath).toLowerCase();
   if (ext !== '.mp4' && ext !== '.mp3') return false;
-  const inputBase = outputBaseName(inputPath);
-  if (!inputBase) return false;
   const outputBase = path.basename(outputPath, ext);
-  const expected = `${inputBase}_압축`;
-  let nameMatches = outputBase === expected;
-  if (!nameMatches && outputBase.startsWith(`${expected}_`)) {
-    nameMatches = /^\d+$/.test(outputBase.slice(expected.length + 1));
-  }
+  // 예전 버전은 긴 이름도 줄이지 않고 저장했다. 그때 만든 결과도 앱이 만든 파일로 알아본다.
+  const fullBase = path.basename(inputPath).replace(/\.[^.]+$/, '');
+  const nameMatches = [outputBaseName(inputPath), fullBase].some((inputBase) => {
+    if (!inputBase) return false;
+    const expected = `${inputBase}_압축`;
+    if (outputBase === expected) return true;
+    return outputBase.startsWith(`${expected}_`) && /^\d+$/.test(outputBase.slice(expected.length + 1));
+  });
   if (!nameMatches) return false;
   const inputDir = normalizePathKey(path.dirname(path.resolve(inputPath)));
   const outputDir = normalizePathKey(path.dirname(path.resolve(outputPath)));

@@ -411,7 +411,7 @@ async function detectEncoders(ffmpegBin) {
   return working;
 }
 
-// 목표 용량 프리셋은 비트레이트를 실제로 지키는 인코더를 먼저 쓴다. h264_mf 는 낮은 비트레이트에서 요청을 크게 넘긴다.
+// 용량을 약속하는 프리셋(목표 용량·절반)은 비트레이트를 실제로 지키는 인코더를 먼저 쓴다. h264_mf 는 낮은 비트레이트에서 요청을 크게 넘긴다.
 function preferBitrateEncoder(encoders) {
   if (!encoders.includes('libopenh264') || !encoders.includes('h264_mf')) return encoders;
   return [...encoders.filter((e) => e !== 'libopenh264' && e !== 'h264_mf'), 'libopenh264', 'h264_mf'];
@@ -598,11 +598,10 @@ const PRESET_MAP = {
       if (!inputBitrate || inputBitrate <= 0) {
         throw createTranscodeError('원본 영상의 비트레이트 정보가 없습니다 (ffprobe 결과 누락)', 'NO_BITRATE');
       }
-      // 화질을 지키는 하한(200kbps)이 원본보다 높으면 '절반'이 오히려 커진다. 아주 가벼운 원본은 하한과 소리를 원본에 맞춰 낮춘다.
-      const sourceKbps = inputBitrate / 1000;
-      const audioKbps = sourceKbps < 300 ? DEFAULT_MIN_AUDIO_KBPS : 96;
-      const floorKbps = Math.min(200, Math.max(MIN_CAPPED_VIDEO_KBPS, Math.floor(sourceKbps * SOURCE_CAP_RATIO - audioKbps)));
-      const targetKbps = Math.max(floorKbps, Math.floor(sourceKbps * 0.5 - audioKbps));
+      // 하한을 원본과 상관없이 두면 화면 녹화처럼 가벼운 원본은 '절반'이 되지 않거나 오히려 커진다. 절반이 적으면 소리부터 낮춘다.
+      const halfKbps = inputBitrate / 1000 * 0.5;
+      const audioKbps = halfKbps < 300 ? DEFAULT_MIN_AUDIO_KBPS : 96;
+      const targetKbps = Math.max(MIN_CAPPED_VIDEO_KBPS, Math.floor(halfKbps - audioKbps));
       return [
         '-i', input,
         '-c:v', enc, ...encRateArgs(enc, targetKbps),
@@ -883,7 +882,7 @@ class TranscodeJob {
     this._inputVideoBitrate = inputVideoBitrate;
     this._inputAudioBitrate = inputAudioBitrate;
     const requestedEncoders = Array.isArray(encoders) && encoders.length ? encoders.slice() : [encoder || 'libopenh264'];
-    this.encoders = preset.targetBytes ? preferBitrateEncoder(requestedEncoders) : requestedEncoders;
+    this.encoders = preset.targetBytes || preset.needs.inputBitrate ? preferBitrateEncoder(requestedEncoders) : requestedEncoders;
     this.duration = duration;
     this.onProgress = onProgress;
     this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : computeTranscodeTimeoutMs(duration);

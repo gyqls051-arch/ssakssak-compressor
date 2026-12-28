@@ -1,0 +1,88 @@
+name: Windows check
+
+on:
+  push:
+    branches:
+      - 'check/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Test suite on Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Pinned FFmpeg
+        shell: pwsh
+        run: |
+          ./scripts/fetch-ffmpeg.ps1
+          ./scripts/fetch-ffmpeg.ps1 -VerifyOnly
+      - name: Unpacked app, so that the packaged start test runs
+        run: npx electron-builder --win --dir --publish never
+      - run: npm test
+
+  features:
+    name: ${{ matrix.which }} / ${{ matrix.group }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    continue-on-error: ${{ matrix.which == 'published' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [published, fixed]
+        group: [install, presets, limits, flow]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the published installer
+        if: matrix.which == 'published'
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $base = 'https://github.com/gyqls051-arch/ssakssak-compressor/releases/latest/download'
+          New-Item -ItemType Directory release | Out-Null
+          Invoke-WebRequest "$base/SsakSsak-Compressor-Setup.exe" -OutFile release/SsakSsak-Compressor-Setup.exe
+          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile release/SHA256SUMS.txt
+          $hash = (Get-FileHash release/SsakSsak-Compressor-Setup.exe).Hash.ToLowerInvariant()
+          if (-not (Select-String -Path release/SHA256SUMS.txt -Pattern "$hash  SsakSsak-Compressor-Setup.exe" -SimpleMatch)) { throw "hash $hash is not the published one" }
+          "published installer $hash"
+      - name: Build the installer
+        if: matrix.which == 'fixed'
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit 1 }
+          ./scripts/fetch-ffmpeg.ps1
+          npx electron-builder --win --publish never
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item release/SsakSsak-Compressor-Setup.exe | Select-Object Name, Length
+      - name: Install
+        if: matrix.group != 'install'
+        shell: pwsh
+        run: ./tests/windows/installer.ps1 -Setup (Resolve-Path release/SsakSsak-Compressor-Setup.exe)
+      - name: Install, start, install over, uninstall
+        if: matrix.group == 'install'
+        shell: pwsh
+        run: ./tests/windows/installer.ps1 -Setup (Resolve-Path release/SsakSsak-Compressor-Setup.exe) -Cycle
+      - name: Features in the installed app
+        if: matrix.group != 'install'
+        shell: pwsh
+        run: node tests/windows/features.cjs --exe "$env:APP_EXE" --group ${{ matrix.group }}

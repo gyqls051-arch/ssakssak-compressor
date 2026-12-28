@@ -100,7 +100,7 @@ function checkResult(preset, clip, item, { allowOver = false } = {}) {
     want(!v.duration || Math.abs(v.duration - src.duration) <= Math.max(0.3, src.duration * 0.01), `picture track ${v.duration}s`);
     const look = media.lookAlike(clip.file, item.output, Math.min(out.duration, src.duration), src.video);
     want(look.like >= 0.9, 'picture differs');
-    facts.push(`${v.width}x${v.height} ${v.fps.toFixed(1)}fps ${v.kbps}kbps`, `alike ${look.like} psnr ${look.psnr}${look.off ? ` (${look.off} frame)` : ''}`);
+    facts.push(`${v.width}x${v.height} ${v.fps.toFixed(1)}fps ${v.kbps}kbps${src.video.transfer !== '-' || v.transfer !== '-' ? ` ${src.video.transfer}>${v.transfer}` : ''}`, `alike ${look.like} psnr ${look.psnr}${look.off ? ` (${look.off} frame)` : ''}`);
     if (TARGET[preset]) {
       if (allowOver) want(out.size <= TARGET[preset] || (item.state === '용량 초과' && /목표 용량 초과/.test(item.warning)), 'over the limit without saying so');
       else want(out.size <= TARGET[preset], `over the limit ${mb(TARGET[preset])}`);

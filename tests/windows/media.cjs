@@ -47,10 +47,10 @@ function createMedia(binDir) {
     return { ok: r.status === 0 && !r.stderr.trim(), detail: r.stderr.trim().slice(0, 300) };
   }
 
-  // 한 장면을 작은 흑백 그림으로 꺼낸다(저장된 회전은 ffmpeg 가 적용한다).
+  // 한 장면의 밝기만 작은 그림으로 꺼낸다(저장된 회전은 ffmpeg 가 적용한다). 색 표시(HDR)에 따른 변환은 끼지 않는다.
   function picture(file, atSec, w, h) {
     const r = run(FFMPEG, ['-v', 'error', '-nostdin', '-ss', String(atSec), '-i', file, '-frames:v', '1',
-      '-vf', `scale=${w}:${h}:flags=area,format=gray`, '-f', 'rawvideo', '-'], { encoding: 'buffer' });
+      '-vf', `scale=${w}:${h}:flags=area,format=yuv420p,extractplanes=y`, '-f', 'rawvideo', '-'], { encoding: 'buffer' });
     if (r.stdout.length !== w * h) throw new Error(`no picture at ${atSec}s in ${path.basename(file)} (${r.stdout.length} bytes)`);
     return r.stdout;
   }

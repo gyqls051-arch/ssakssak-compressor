@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        which: [published, fixed]
+        which: [fixed, published]
         group: [install, presets, limits, flow, drives]
     steps:
       - uses: actions/checkout@v4
@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        which: [published, fixed]
+        which: [fixed, published]
     steps:
       - uses: actions/checkout@v4
         with:

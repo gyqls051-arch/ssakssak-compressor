@@ -44,7 +44,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-enc-'));
         const ok = media.decodeAll(r.output).ok && out.video.pix === 'yuv420p' && Math.abs(out.duration - src.duration) < 0.3 && look.like > 0.9
           && (!r.targetBytes || out.size <= r.targetBytes) && (presetKey !== 'bitrate-half' || out.size < src.size * 0.65);
         if (!ok) bad++;
-        console.log(`${ok ? 'OK  ' : 'BAD '} ${name} | ${(src.size / 1048576).toFixed(2)} -> ${(out.size / 1048576).toFixed(2)}MB (${Math.round((out.size / src.size) * 100)}%), ${out.video.width}x${out.video.height} ${out.video.fps.toFixed(1)}fps ${out.video.kbps}kbps ${out.video.pix}, psnr ${look.psnr}${look.off ? ` (${look.off} frame)` : ''}, attempts ${r.attempts}, ${Date.now() - t}ms`);
+        console.log(`${ok ? 'OK  ' : 'BAD '} ${name} | ${(src.size / 1048576).toFixed(2)} -> ${(out.size / 1048576).toFixed(2)}MB (${Math.round((out.size / src.size) * 100)}%), ${out.video.width}x${out.video.height} ${out.video.fps.toFixed(1)}fps ${out.video.kbps}kbps ${out.video.pix} ${src.video.transfer}>${out.video.transfer}, psnr ${look.psnr}${look.off ? ` (${look.off} frame)` : ''}, attempts ${r.attempts}, ${Date.now() - t}ms`);
       }
     }
   }

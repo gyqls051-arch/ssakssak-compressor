@@ -1282,3 +1282,45 @@ test('a full disk stays in the error message even when many closing lines follow
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('an encoder that fails late without producing a frame still hands over to the next one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-late-fail-'));
+  const realNow = Date.now;
+  let skipped = 0;
+  Date.now = () => realNow() + skipped;
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const used = [];
+    const run = (firstLine) => new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output: reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['h264_nvenc', 'libopenh264'],
+      spawnImpl: createFakeSpawn([
+        (proc, args) => {
+          used.push(args[args.indexOf('-c:v') + 1]);
+          skipped += 4000;
+          proc.stderr.emit('data', Buffer.from(`${firstLine}\nConversion failed!\n`));
+          proc.emit('close', 1);
+        },
+        (proc, args) => {
+          used.push(args[args.indexOf('-c:v') + 1]);
+          fs.writeFileSync(args[args.length - 1], 'compressed-result');
+          proc.stderr.emit('data', Buffer.from('frame=   30 time=00:00:01.00 bitrate=1kbits/s\n'));
+          proc.emit('close', 0);
+        },
+      ]),
+    }).run();
+    const result = await run('frame=    0 fps=0.0 q=0.0 Lsize=       0kB time=N/A bitrate=N/A speed=N/A');
+    assert.equal(result.usedEncoder, 'libopenh264');
+    assert.deepEqual(used, ['h264_nvenc', 'libopenh264']);
+    // 이미 압축이 진행된 뒤의 실패는 전처럼 바로 알린다.
+    await assert.rejects(() => run('frame=  900 fps=30 time=00:00:30.00 bitrate=1kbits/s'), (err) => err.code === 'FFMPEG_FAILED');
+  } finally {
+    Date.now = realNow;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

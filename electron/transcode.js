@@ -1010,7 +1010,8 @@ class TranscodeJob {
           if (diskFullLine && !lastLines.includes(diskFullLine)) lastLines.unshift(diskFullLine);
           const tail = lastLines.join('\n');
           const err = createTranscodeError(`ffmpeg exited ${code}\n${tail}`, 'FFMPEG_FAILED', {
-            earlyDeath: Date.now() - started < 3000,
+            // 느린 디스크에서는 인코더가 시작도 못 하고 끝나는 데 3초가 넘을 수 있다. 한 장면도 못 만들었으면 다음 인코더로 넘어간다.
+            earlyDeath: Date.now() - started < 3000 || (lastProgressFrame <= 0 && lastProgressSeconds <= 0),
           });
           err.phase = classifyFfmpegFailurePhase(tail);
           finish(reject, err);

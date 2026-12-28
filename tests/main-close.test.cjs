@@ -112,6 +112,7 @@ test('closing during compression asks first, then closes after the user confirms
     },
     screen: { getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }] },
     clipboard: { writeText() {} },
+    powerSaveBlocker: { start: () => 1, stop() {} },
   };
 
   Object.defineProperty(process, 'resourcesPath', { value: resourcesDir, configurable: true });
@@ -221,6 +222,7 @@ test('quitting while analysing stops the running ffprobe instead of leaving it b
     },
     screen: { getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }] },
     clipboard: { writeText() {} },
+    powerSaveBlocker: { start: () => 1, stop() {} },
   };
 
   const originalLoad = Module._load;

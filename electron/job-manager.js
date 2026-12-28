@@ -1,8 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const path = require('node:path');
-const { TranscodeJob, listPresets, reserveOutputPath, measureDuration } = require('./transcode');
+const { TranscodeJob, listPresets, outputBaseName, reserveOutputPath, measureDuration } = require('./transcode');
 const { runFfprobe } = require('./ffprobe');
 const { validateMediaInputPath, validateOutputDir, normalizePathKey } = require('./security');
 
@@ -177,10 +176,9 @@ class TranscodeManager {
           onProgress?.({ seconds: 0, ratio: null, stage: 'unknown', message: '영상 길이를 알 수 없어 진행률 없이 압축해요' });
         }
       }
-      const base = path.basename(canonicalInput).replace(/\.[^.]+$/, '');
       const output = this.reserveOutputPathImpl({
         dir: canonicalOutDir,
-        baseName: base,
+        baseName: outputBaseName(canonicalInput),
         ext: preset.ext,
         fsModule: this.fsModule,
       });

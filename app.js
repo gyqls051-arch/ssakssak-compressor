@@ -83,6 +83,7 @@ let lastPersistNotice = { key: '', at: 0 };
 let pendingPersistNotice = '';
 
 const TERMINAL_STATES = new Set(['완료', '용량 초과', '원본보다 큼']);
+const WAITING_STATES = new Set(['대기', '진행', '재시도']);
 
 function serializeQueue() {
   const now = Date.now();
@@ -328,6 +329,14 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
+  if (low.includes('output file does not contain any stream')) {
+    return {
+      title: '이 영상에는 소리가 없어요',
+      cause: '소리만 저장하려 했지만 파일에 소리가 들어 있지 않습니다.',
+      next: '소리가 있는 영상을 고르거나 다른 프리셋을 선택해 주세요.',
+      raw,
+    };
+  }
   if (phase === 'output' && (errorCode === 'ENOENT' || errorCode === 'ENOTDIR' || low.includes('출력 폴더를 찾을 수 없습니다'))) {
     return {
       title: '출력 폴더를 찾을 수 없어요',
@@ -531,6 +540,15 @@ function isMissingSource(q) {
   return q.state === '실패' && q.errorInfo?.code === 'MISSING_INPUT';
 }
 
+// ‘압축 시작’이 실제로 돌릴 영상. 새로 넣은 영상이 남아 있으면 전에 실패한 영상은 빼고, 없을 때만 다시 돌린다.
+// 모두 끝났으면 다른 용도로 끝낸 영상을 지금 고른 용도로 다시 돌릴 수 있다.
+function batchTargets() {
+  if (queue.every((q) => TERMINAL_STATES.has(q.state))) return queue.filter((q) => q.presetKey && q.presetKey !== presetKey);
+  const pending = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
+  const hasWaiting = pending.some((q) => WAITING_STATES.has(q.state));
+  return hasWaiting ? pending.filter((q) => q.state !== '실패') : pending;
+}
+
 function renderStatus() {
   const total = queue.length;
   listHead.hidden = !total;
@@ -557,12 +575,14 @@ function renderStatus() {
   if (running) {
     const position = batchPosition ? `${batchPosition.total}개 중 ${batchPosition.index}번째 · ` : '';
     setText(actionHint, `${position}${name}`);
+  } else if (count.done === total && batchTargets().length) {
+    setText(actionHint, `${name} · 끝난 영상 ${batchTargets().length}개를 이 용도로 다시 압축할 수 있어요`);
   } else if (count.done === total) {
     setText(actionHint, '모두 끝났어요. 영상을 더 넣거나 카드에서 다시 압축할 수 있어요');
   } else {
-    const waiting = queue.filter((q) => q.state === '대기' || q.state === '진행' || q.state === '재시도').length;
-    const retryable = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q) && !['대기', '진행', '재시도'].includes(q.state)).length;
-    if (waiting > 0) setText(actionHint, `${name} · 남은 영상 ${waiting}개`);
+    const targets = batchTargets();
+    const retryable = targets.length;
+    if (targets.some((q) => WAITING_STATES.has(q.state))) setText(actionHint, `${name} · 남은 영상 ${targets.length}개`);
     else if (retryable > 0 && count.missing > 0) setText(actionHint, `${name} · ‘압축 시작’으로 ${retryable}개 다시 압축하거나, 원본을 찾을 수 없는 영상은 파일을 바꿔 주세요`);
     else if (retryable > 0) setText(actionHint, `${name} · ‘압축 시작’을 누르면 ${retryable}개를 다시 압축해요`);
     else if (count.missing > 0) setText(actionHint, '원본을 찾을 수 없는 영상은 파일을 바꾸거나 목록에서 지워 주세요');
@@ -573,11 +593,12 @@ function renderStatus() {
 function updateControls() {
   const missingItems = queue.filter(isMissingSource);
   const pendingItems = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
-  const runnable = pendingItems.length > 0 || missingItems.length > 0;
+  const again = !pendingItems.length && !missingItems.length && batchTargets().length > 0;
+  const runnable = pendingItems.length > 0 || missingItems.length > 0 || again;
   const onlyMissing = pendingItems.length === 0 && missingItems.length > 0;
   const hadFocus = document.activeElement === go;
   go.disabled = !queue.length || !runnable || running || !presetsData.length;
-  go.textContent = running ? '압축 중' : (onlyMissing ? '파일 바꾸기' : '압축 시작');
+  go.textContent = running ? '압축 중' : (onlyMissing ? '파일 바꾸기' : again ? '모두 다시 압축' : '압축 시작');
   primaryAction = !running && onlyMissing ? 'replace' : 'run';
   cancelBtn.disabled = !running;
   cancelBtn.hidden = !running;
@@ -1196,7 +1217,7 @@ function followCard(q, block) {
 
 async function runBatch(targets) {
   if (running) return;
-  const listToRun = targets || queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
+  const listToRun = targets || batchTargets();
   if (!listToRun.length) return;
 
   running = true;
@@ -1491,7 +1512,7 @@ function renderPresetTiles() {
       presetKey = p.key;
       saveSelectedPreset();
       setText(presetHint, p.description || '');
-      renderStatus();
+      updateControls();
       void updatePreWarnings();
     });
     tile.append(input, make('small', '', p.place || p.label), make('b', '', p.value || ''));
@@ -1672,7 +1693,8 @@ if (typeof ssak.onUpdateOutcome === 'function') {
   ssak.onUpdateOutcome((outcome) => {
     if (!outcome) return;
     if (outcome.kind === 'done') {
-      showUpdateStatus(`업데이트했어요. 지금 v${outcome.version} 이에요.`, 'ok');
+      // 설정 창은 닫혀 있으므로 첫 화면 알림으로 보여 준다.
+      showSummary(`업데이트했어요. 지금 v${outcome.version} 이에요.`, 'ok');
     } else if (outcome.kind === 'unfinished') {
       setUpdateMode(outcome.canReinstall ? 'reinstall' : 'page');
       updateTitle.textContent = '지난 업데이트를 마치지 못했어요';

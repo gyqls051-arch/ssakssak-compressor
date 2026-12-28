@@ -105,6 +105,8 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     getNormalBounds() { return { x: 0, y: 0, width: 800, height: 700 }; }
     on() {}
     close() { this.destroyed = true; }
+    setProgressBar(value) { (shellState.bars ||= []).push(value); }
+    isFocused() { return shellState.focused === true; }
     loadURL(url) { this.webContents.loadURL(url); }
   }
 
@@ -142,6 +144,16 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     },
     screen: {
       getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+    },
+    Notification: class {
+      static isSupported() { return true; }
+      constructor(options) { this.options = options; }
+      on() {}
+      show() { (shellState.notices ||= []).push(this.options.title); }
+    },
+    powerSaveBlocker: {
+      start(type) { shellState.blockers = [...(shellState.blockers || []), type]; return shellState.blockers.length; },
+      stop(id) { shellState.stopped = [...(shellState.stopped || []), id]; },
     },
   };
 
@@ -210,6 +222,23 @@ test('main process cancels renderer analysis probes and trusts only proven user/
       input: registered[0],
       presetKey: 'web-720p',
     });
+    assert.deepEqual(shellState.blockers, ['prevent-app-suspension']);
+    assert.deepEqual(shellState.stopped, [1]);
+    assert.ok(shellState.bars.some((value) => value > 0 && value <= 1));
+    const setBatch = (active) => handlers.get('set-batch-running')(trustedEvent(), active);
+    await setBatch(true);
+    await setBatch(false);
+    assert.equal(shellState.bars.at(-1), -1);
+    assert.deepEqual(shellState.notices, ['압축을 마쳤어요']);
+    // 보고 있거나 직접 중단했을 때는 알리지 않는다.
+    shellState.focused = true;
+    await setBatch(true);
+    await setBatch(false);
+    shellState.focused = false;
+    await setBatch(true);
+    await handlers.get('cancel')(trustedEvent());
+    await setBatch(false);
+    assert.equal(shellState.notices.length, 1);
     assert.equal(transcodeResult.ok, true);
     assert.equal(path.basename(transcodeResult.output), 'movie_압축.mp4');
 
@@ -264,6 +293,34 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     assert.deepEqual(await handlers.get('reveal')(trustedEvent(), transcodeResult.output), { ok: true });
     assert.deepEqual(await handlers.get('reveal-input')(trustedEvent(), registered[0]), { ok: true });
     assert.equal(shellCalls.length, 2);
+
+    // 이름이 길어 줄여서 저장한 결과도 앱을 다시 켠 뒤 폴더에서 열 수 있다.
+    const longInput = path.join(mediaDir, `${'a'.repeat(249)}.mp4`);
+    fs.writeFileSync(longInput, Buffer.alloc(4096));
+    const longResult = await handlers.get('transcode')(trustedEvent(), { input: longInput, presetKey: 'web-720p' });
+    assert.equal(longResult.ok, true, longResult.message);
+    loadMain();
+    await settleMain();
+    assert.deepEqual(await handlers.get('reveal')(trustedEvent(), longResult.output), { ok: true });
+
+    // 이름을 줄이지 않던 예전 버전이 남긴 기록과 결과도 그대로 알아본다.
+    const provenanceFile = path.join(userData, 'compressor-path-provenance.json');
+    const provenance = JSON.parse(fs.readFileSync(provenanceFile, 'utf8'));
+    const oldResults = [];
+    for (const [length, suffix] of [[241, '_압축_2'], [244, '_압축']]) {
+      const input = path.join(mediaDir, `${'b'.repeat(length)}.mp4`);
+      const output = path.join(mediaDir, `${'b'.repeat(length)}${suffix}.mp4`);
+      for (const file of [input, output]) fs.writeFileSync(file, Buffer.alloc(1024));
+      provenance.inputs.push(input);
+      provenance.outputs.push({ input, output });
+      oldResults.push(output);
+    }
+    fs.writeFileSync(provenanceFile, JSON.stringify(provenance));
+    loadMain();
+    await settleMain();
+    for (const output of oldResults) {
+      assert.deepEqual(await handlers.get('reveal')(trustedEvent(), output), { ok: true });
+    }
 
     const craftedInput = path.join(mediaDir, 'crafted.mp4');
     const craftedOutput = path.join(mediaDir, 'crafted_압축.mp4');

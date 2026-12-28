@@ -418,6 +418,20 @@ test('disk full and missing encoder binaries are reported as such, not as a miss
   assert.equal(binApi.getQueue()[0].errorInfo.title, '압축에 필요한 프로그램을 찾지 못했어요');
 });
 
+test('saving only the sound of a silent video says there is no sound', async () => {
+  const silent = finishedSetup({
+    transcode: async () => ({
+      ok: false,
+      code: 'FFMPEG_FAILED',
+      phase: 'output',
+      message: 'ffmpeg exited 234\n[out#0/mp3 @ 0x1] Output file does not contain any stream\nError opening output files: Invalid argument',
+    }),
+  });
+  const api = await boot(silent.document, silent.ssak);
+  await api.runBatch();
+  assert.equal(api.getQueue()[0].errorInfo.title, '이 영상에는 소리가 없어요');
+});
+
 test('failed card and settings offer to report without handing over anything', async () => {
   const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: false, message: 'boom G:\\media\\a.mp4' }) });
   const calls = [];
@@ -742,6 +756,73 @@ test('progress bar position and percentage text use the same value without a CSS
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert.doesNotMatch(html, /\.bar i \{[^}]*transition/);
   assert.match(html, /\.bar\.indeterminate i/);
+});
+
+test('a new file runs without the old failed ones, and the remaining count matches what runs', async () => {
+  const ran = [];
+  const { document, ssak } = finishedSetup({
+    transcode: async ({ input }) => {
+      ran.push(input);
+      return { ok: true, output: `${input}_압축.mp4`, outSize: 500, inputSize: 1000 };
+    },
+  });
+  const base = await ssak.presets();
+  ssak.presets = async () => ({ ...base, persistedJobs: [
+    { path: 'G:\\media\\old.mp4', state: '실패' },
+    { path: 'G:\\media\\stopped.mp4', state: '취소' },
+    { path: 'G:\\media\\new.mp4', state: '대기' },
+  ] });
+  const api = await boot(document, ssak);
+  const hint = document.querySelector('#actionHint');
+  assert.match(hint.textContent, /남은 영상 2개/);
+  await api.runBatch();
+  assert.deepEqual(ran, ['G:\\media\\stopped.mp4', 'G:\\media\\new.mp4']);
+  assert.match(hint.textContent, /누르면 1개를 다시 압축해요/);
+  await api.runBatch();
+  assert.equal(ran[2], 'G:\\media\\old.mp4');
+});
+
+test('a finished update is announced on the first screen, not inside the closed settings', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  let notify = null;
+  ssak.onUpdateOutcome = (fn) => { notify = fn; };
+  await boot(document, ssak);
+  document.querySelector('#summaryBanner').hidden = true;
+  notify({ kind: 'done', version: '1.0.7' });
+  assert.equal(document.querySelector('#summaryBanner').hidden, false);
+  assert.match(document.querySelector('#summaryText').textContent, /업데이트했어요. 지금 v1\.0\.7/);
+});
+
+test('finished files can all be run again for another preset, but not for the same one', async () => {
+  const ran = [];
+  const { document, ssak } = finishedSetup({
+    transcode: async ({ input }) => {
+      ran.push(input);
+      return { ok: true, output: `${input}_압축.mp4`, outSize: 500, inputSize: 1000 };
+    },
+  });
+  const base = await ssak.presets();
+  const now = base.settings?.presetKey || base.presets[0].key;
+  const presets = [...base.presets, { key: 'other', label: 'Other', description: 'x' }];
+  ssak.presets = async () => ({ ...base, presets, persistedJobs: [
+    { path: 'G:\\media\\a.mp4', state: '완료', presetKey: 'other' },
+    { path: 'G:\\media\\b.mp4', state: '완료', presetKey: now },
+  ] });
+  const api = await boot(document, ssak);
+  const go = document.querySelector('#go');
+  assert.equal(go.disabled, false);
+  assert.equal(go.textContent, '모두 다시 압축');
+  assert.match(document.querySelector('#actionHint').textContent, /끝난 영상 1개를 이 용도로/);
+  await api.runBatch();
+  assert.deepEqual(ran, ['G:\\media\\a.mp4']);
+  assert.equal(go.disabled, true);
+  assert.match(document.querySelector('#actionHint').textContent, /모두 끝났어요/);
+  // 용도를 바꾸면 단추가 바로 켜진다.
+  const other = document.querySelector('#presetTiles').children[1].children[0];
+  other.checked = true;
+  other.dispatch('change');
+  assert.equal(go.disabled, false);
+  assert.match(document.querySelector('#actionHint').textContent, /끝난 영상 2개를/);
 });
 
 test('after a cancel the hint points at the enabled start button for retrying', async () => {

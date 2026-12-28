@@ -16,6 +16,9 @@ const MIN_CAPPED_VIDEO_KBPS = 80;
 const MAX_SAFE_VIDEO_KBPS = 50000;
 const SOURCE_CAP_RATIO = 0.90;
 const DEFAULT_STALL_TIMEOUT_MS = 3 * 60 * 1000;
+// 압축이 끝난 뒤 색인을 파일 앞으로 옮기는 동안 ffmpeg 는 진행을 알리지 않는다. 느린 디스크(1MB/초)로 잡아 그만큼 더 기다린다.
+const FINALIZE_START_RE = /^\[[^\]@]+ @ [0-9a-fx]+\] Starting second pass: moving the moov atom\b/i;
+const FINALIZE_BYTES_PER_MS = 1000;
 const MIN_TRANSCODE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MAX_TRANSCODE_TIMEOUT_MS = 72 * 60 * 60 * 1000;
 
@@ -51,6 +54,13 @@ function targetBitrateKbps({
 function scaleFilter(maxDim) {
   return `scale='if(gte(iw,ih),max(2,trunc(min(${maxDim},iw)/2)*2),-2)':'if(gte(iw,ih),-2,max(2,trunc(min(${maxDim},ih)/2)*2))':flags=lanczos`;
 }
+
+// 화면 크기는 그대로 두되, H.264 인코더가 받지 않는 홀수 가로·세로만 1픽셀 줄인다.
+const EVEN_SIZE_FILTER = "scale='max(2,trunc(iw/2)*2)':'max(2,trunc(ih/2)*2)':flags=lanczos";
+
+// HDR(10비트)·4:4:4 원본도 휴대폰과 메신저에서 재생되는 8비트 4:2:0 으로 저장한다.
+// 그대로 넘기면 그래픽 카드 인코더가 거절하거나 재생되지 않는 H.264 가 나온다.
+const PIXEL_FILTER = 'format=yuv420p';
 
 // 목표 용량 프리셋에서 길이에 맞춰 해상도·프레임 수를 낮추는 사다리 (긴 변 기준, 짝수)
 const RESOLUTION_LADDER = [1920, 1280, 854, 640, 480, 426, 320, 240];
@@ -99,6 +109,28 @@ function computeTranscodeTimeoutMs(durationSec) {
   return Math.min(MAX_TRANSCODE_TIMEOUT_MS, Math.max(MIN_TRANSCODE_TIMEOUT_MS, computed));
 }
 
+// 켜져 있던 시간만 세는 제한 시계. PC 가 절전에서 깨어나면 잠든 시간을 버리고 처음부터 다시 센다.
+const SLEEP_GAP_MS = 5000;
+function createAwakeTimer(limitMs, onExpire) {
+  const tickMs = Math.min(15000, Math.max(5, Math.ceil(limitMs / 12)));
+  let last = Date.now();
+  let used = 0;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    const gap = now - last;
+    last = now;
+    if (gap < 0 || gap > tickMs + SLEEP_GAP_MS) { used = 0; return; }
+    used += gap;
+    if (used < limitMs) return;
+    clearInterval(timer);
+    onExpire();
+  }, tickMs);
+  return {
+    reset() { last = Date.now(); used = 0; },
+    clear() { clearInterval(timer); },
+  };
+}
+
 function isProcessExited(proc) {
   return !proc || proc.exitCode != null || proc.signalCode != null;
 }
@@ -128,6 +160,14 @@ function terminateProcess(proc, platform = process.platform) {
     proc.once('exit', clearTimer);
     proc.once('close', clearTimer);
   }
+}
+
+// 파일 이름은 255자까지다. '_압축_1000.mp4' 가 붙을 자리를 남기지 않으면 압축을 다 하고도 저장하지 못한다.
+const MAX_OUTPUT_BASE_LENGTH = 240;
+function outputBaseName(inputPath) {
+  const base = path.basename(inputPath).replace(/\.[^.]+$/, '');
+  if (base.length <= MAX_OUTPUT_BASE_LENGTH) return base;
+  return base.slice(0, MAX_OUTPUT_BASE_LENGTH).replace(/[\ud800-\udbff]$/, '');
 }
 
 function outputCandidatePath({ dir, baseName, ext, index = 1 }) {
@@ -167,13 +207,34 @@ function outputPathForAttempt(parts, attempt) {
   return outputCandidatePath({ dir: parts.dir, baseName: parts.baseName, ext: parts.ext, index: parts.startIndex + attempt - 1 });
 }
 
-// 임시 파일은 그대로 둔다. 지우는 일은 TempRegistry 만 한다.
+// 옮겼으면 참. 이름을 잡지 못했거나 옮기지 못했으면 잡아 둔 빈 파일만 치우고 거짓.
+async function moveOntoReservedName(tempFile, candidate, fsModule) {
+  try {
+    await (await fsModule.promises.open(candidate, 'wx')).close();
+  } catch {
+    return false;
+  }
+  try {
+    await fsModule.promises.rename(tempFile, candidate);
+    return true;
+  } catch {
+    try {
+      if ((await fsModule.promises.stat(candidate)).size === 0) await fsModule.promises.unlink(candidate);
+    } catch { /* 못 치우면 아래 복사가 다음 번호로 저장한다 */ }
+    return false;
+  }
+}
+
+// 임시 파일은 복사했을 때 그대로 둔다. 지우는 일은 TempRegistry 만 한다.
 async function createOutputWithoutOverwrite(tempFile, candidate, fsModule = fs) {
   try {
     await fsModule.promises.link(tempFile, candidate);
     return 'linked';
   } catch (err) {
     if (err && err.code === 'EEXIST') return 'exists';
+    // USB 메모리(exFAT)에는 하드 링크가 없다. 복사하다 앱이 꺼지면 덜 복사된 파일이 결과 이름으로 남으므로,
+    // 빈 파일로 이름부터 잡고(이미 있으면 실패) 그 자리로 한 번에 옮긴다.
+    if (await moveOntoReservedName(tempFile, candidate, fsModule)) return 'moved';
     try {
       await fsModule.promises.copyFile(tempFile, candidate, fsModule.constants?.COPYFILE_EXCL ?? fs.constants.COPYFILE_EXCL);
       return 'copied';
@@ -266,25 +327,20 @@ function measureDuration(ffmpegBin, input, { signal, spawnImpl = spawn, stallTim
       '-map', '0:v:0?', '-map', '0:a:0?', '-c', 'copy', '-f', 'null', '-'], { windowsHide: true });
     let seconds = 0;
     let pending = '';
-    let timer = null;
+    const timer = createAwakeTimer(stallTimeoutMs, () => { terminateProcess(proc); finish(resolve, 0); });
     const finish = (fn, value) => {
-      clearTimeout(timer);
+      timer.clear();
       signal?.removeEventListener('abort', onAbort);
       fn(value);
     };
     const onAbort = () => { terminateProcess(proc); finish(reject, aborted()); };
-    const watch = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { terminateProcess(proc); finish(resolve, 0); }, stallTimeoutMs);
-    };
     const readLine = (line) => {
       const m = /^(?:frame|size)=.*\btime=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(line);
       if (m) seconds = Math.max(seconds, +m[1] * 3600 + +m[2] * 60 + parseFloat(m[3]));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
-    watch();
     proc.stderr.on('data', (chunk) => {
-      watch();
+      timer.reset();
       const lines = (pending + chunk.toString('utf8')).split(/\r\n|\r|\n/);
       pending = lines.pop().slice(-4096);
       lines.forEach(readLine);
@@ -308,9 +364,10 @@ const ENCODER_PRIORITY = [
 
 let _encoderCache = null;
 
+// 요즘 NVIDIA 카드의 H.264 인코더는 가로 145픽셀보다 작은 화면을 거절한다. 시험 화면이 작으면 멀쩡한 카드를 못 쓰는 것으로 본다.
 function tryEncoder(ffmpegBin, enc) {
   return new Promise((resolve) => {
-    const args = ['-hide_banner', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=128x128:rate=1',
+    const args = ['-hide_banner', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=320x240:rate=1',
       '-c:v', enc, '-f', 'null', '-'];
     const proc = spawn(ffmpegBin, args, { windowsHide: true });
     let settled = false;
@@ -355,7 +412,7 @@ async function detectEncoders(ffmpegBin) {
   return working;
 }
 
-// 목표 용량 프리셋은 비트레이트를 실제로 지키는 인코더를 먼저 쓴다. h264_mf 는 낮은 비트레이트에서 요청을 크게 넘긴다.
+// 용량을 약속하는 프리셋(목표 용량·절반)은 비트레이트를 실제로 지키는 인코더를 먼저 쓴다. h264_mf 는 낮은 비트레이트에서 요청을 크게 넘긴다.
 function preferBitrateEncoder(encoders) {
   if (!encoders.includes('libopenh264') || !encoders.includes('h264_mf')) return encoders;
   return [...encoders.filter((e) => e !== 'libopenh264' && e !== 'h264_mf'), 'libopenh264', 'h264_mf'];
@@ -392,6 +449,19 @@ function encRateArgs(enc, kbps) {
 
 // ---------- presets ----------
 
+// 원본보다 프레임을 늘리지 않는다. 프레임 간격이 들쭉날쭉한 영상은 둘 중 큰 값으로 봐서 움직임을 잃지 않게 한다.
+function sourceFrameRate(info) {
+  const video = info?.streams?.find((s) => s?.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+  let best = null;
+  for (const text of [video?.avg_frame_rate, video?.r_frame_rate]) {
+    const m = /^(\d+)\/(\d+)$/.exec(String(text || ''));
+    const value = m ? Number(m[1]) / Number(m[2]) : 0;
+    if (!Number.isFinite(value) || value <= 0) return null;
+    if (!best || value > best.value) best = { value, text };
+  }
+  return best;
+}
+
 function buildTargetSizeArgs({
   input,
   output,
@@ -403,6 +473,7 @@ function buildTargetSizeArgs({
   enc,
   preset,
   override,
+  inputFrameRate,
 }) {
   const fit = assessTargetFit({
     presetKey: preset.key,
@@ -415,11 +486,13 @@ function buildTargetSizeArgs({
   const videoKbps = override?.videoKbps ?? fit.videoKbps;
   const audioKbps = override?.audioKbps ?? fit.audioKbps;
   const maxWidth = override?.maxWidth ?? fit.maxWidth ?? preset.maxWidth;
-  const fps = override?.fps ?? fit.fps ?? 30;
+  const wantedFps = override?.fps ?? fit.fps ?? 30;
+  const keepSource = inputFrameRate?.value >= FPS_LADDER.at(-1) && inputFrameRate.value < wantedFps;
+  const fps = keepSource ? inputFrameRate.text : wantedFps;
   return [
     '-i', input,
     '-c:v', enc, ...encRateArgs(enc, videoKbps),
-    '-vf', `fps=${fps},${scaleFilter(maxWidth)}`,
+    '-vf', `fps=${fps},${scaleFilter(maxWidth)},${PIXEL_FILTER}`,
     '-c:a', 'aac', '-b:a', `${audioKbps}k`,
     ...COMMON_OUT(output),
   ];
@@ -491,7 +564,7 @@ const PRESET_MAP = {
     buildArgs: ({ input, output, enc }) => [
       '-i', input,
       '-c:v', enc, ...encQualityArgs(enc, 23),
-      '-vf', scaleFilter(1920),
+      '-vf', `${scaleFilter(1920)},${PIXEL_FILTER}`,
       '-c:a', 'aac', '-b:a', '192k',
       ...COMMON_OUT(output),
     ],
@@ -508,7 +581,7 @@ const PRESET_MAP = {
     buildArgs: ({ input, output, enc }) => [
       '-i', input,
       '-c:v', enc, ...encQualityArgs(enc, 28),
-      '-vf', scaleFilter(1280),
+      '-vf', `${scaleFilter(1280)},${PIXEL_FILTER}`,
       '-c:a', 'aac', '-b:a', '128k',
       ...COMMON_OUT(output),
     ],
@@ -526,11 +599,15 @@ const PRESET_MAP = {
       if (!inputBitrate || inputBitrate <= 0) {
         throw createTranscodeError('원본 영상의 비트레이트 정보가 없습니다 (ffprobe 결과 누락)', 'NO_BITRATE');
       }
-      const targetKbps = Math.max(200, Math.floor(inputBitrate / 1000 * 0.5 - 96));
+      // 하한을 원본과 상관없이 두면 화면 녹화처럼 가벼운 원본은 '절반'이 되지 않거나 오히려 커진다. 절반이 적으면 소리부터 낮춘다.
+      const halfKbps = inputBitrate / 1000 * 0.5;
+      const audioKbps = halfKbps < 300 ? DEFAULT_MIN_AUDIO_KBPS : 96;
+      const targetKbps = Math.max(MIN_CAPPED_VIDEO_KBPS, Math.floor(halfKbps - audioKbps));
       return [
         '-i', input,
         '-c:v', enc, ...encRateArgs(enc, targetKbps),
-        '-c:a', 'aac', '-b:a', '96k',
+        '-vf', `${EVEN_SIZE_FILTER},${PIXEL_FILTER}`,
+        '-c:a', 'aac', '-b:a', `${audioKbps}k`,
         ...COMMON_OUT(output),
       ];
     },
@@ -806,7 +883,7 @@ class TranscodeJob {
     this._inputVideoBitrate = inputVideoBitrate;
     this._inputAudioBitrate = inputAudioBitrate;
     const requestedEncoders = Array.isArray(encoders) && encoders.length ? encoders.slice() : [encoder || 'libopenh264'];
-    this.encoders = preset.targetBytes ? preferBitrateEncoder(requestedEncoders) : requestedEncoders;
+    this.encoders = preset.targetBytes || preset.needs.inputBitrate ? preferBitrateEncoder(requestedEncoders) : requestedEncoders;
     this.duration = duration;
     this.onProgress = onProgress;
     this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : computeTranscodeTimeoutMs(duration);
@@ -842,6 +919,7 @@ class TranscodeJob {
         inputAudioBitrate: this._inputAudioBitrate,
         enc,
         override,
+        inputFrameRate: sourceFrameRate(this.inputInfo),
       }),
     ];
     this.stderrTail = [];
@@ -855,14 +933,17 @@ class TranscodeJob {
       let lastProgressFrame = -1;
       let pendingLine = '';
       let prematureEnd = false;
+      let diskFullLine = '';
       const mapping = new Map();
       const readLine = (line) => {
         if (!line.trim()) return;
         this.stderrTail.push(line);
         if (this.stderrTail.length > 30) this.stderrTail.shift();
         if (PREMATURE_END_RE.test(line)) prematureEnd = true;
+        if (/: No space left on device\s*$/i.test(line)) diskFullLine = line;
         const link = STREAM_MAP_RE.exec(line);
         if (link) mapping.set(Number(link[2]), Number(link[1]));
+        if (FINALIZE_START_RE.test(line)) waitForFinalize();
       };
       this.proc = this.spawnImpl(this.ffmpegBin, args, { windowsHide: true });
 
@@ -870,27 +951,33 @@ class TranscodeJob {
       let stallTimer = null;
 
       const clearTimers = () => {
-        if (overallTimer) { clearTimeout(overallTimer); overallTimer = null; }
-        if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+        if (overallTimer) { overallTimer.clear(); overallTimer = null; }
+        if (stallTimer) { stallTimer.clear(); stallTimer = null; }
       };
 
-      const resetStallTimer = () => {
-        if (stallTimer) clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => {
+      const startStallTimer = (limitMs) => {
+        stallTimer?.clear();
+        stallTimer = createAwakeTimer(limitMs, () => {
           if (settled) return;
           this.stalled = true;
           terminateProcess(this.proc);
-        }, this.stallTimeoutMs);
+        });
       };
+      const waitForFinalize = () => {
+        if (settled) return;
+        let bytes = 0;
+        try { bytes = this.fsModule.statSync(targetFile).size; } catch { /* 크기를 모르면 원래 시간만 기다린다 */ }
+        startStallTimer(this.stallTimeoutMs + Math.ceil(bytes / FINALIZE_BYTES_PER_MS));
+      };
+      startStallTimer(this.stallTimeoutMs);
 
       if (Number.isFinite(this.timeoutMs) && this.timeoutMs > 0) {
-        overallTimer = setTimeout(() => {
+        overallTimer = createAwakeTimer(this.timeoutMs, () => {
           if (settled) return;
           this.timedOut = true;
           terminateProcess(this.proc);
-        }, this.timeoutMs);
+        });
       }
-      resetStallTimer();
 
       const finish = (fn, val) => {
         if (settled) return;
@@ -926,7 +1013,7 @@ class TranscodeJob {
         }
         // Only reset stall watchdog when encoding progress (time= or frame=) actually advances.
         if (advanced) {
-          resetStallTimer();
+          stallTimer?.reset();
         }
       });
 
@@ -951,9 +1038,13 @@ class TranscodeJob {
           this.usedEncoder = enc;
           finish(resolve, { seconds: lastProgressSeconds > 0 ? lastProgressSeconds : 0, mapping, prematureEnd });
         } else {
-          const tail = this.stderrTail.slice(-8).join('\n');
+          const lastLines = this.stderrTail.slice(-8);
+          // 뒤따르는 통계 줄에 밀려 저장 공간 부족이라는 진짜 원인이 빠지지 않게 한다.
+          if (diskFullLine && !lastLines.includes(diskFullLine)) lastLines.unshift(diskFullLine);
+          const tail = lastLines.join('\n');
           const err = createTranscodeError(`ffmpeg exited ${code}\n${tail}`, 'FFMPEG_FAILED', {
-            earlyDeath: Date.now() - started < 3000,
+            // 느린 디스크에서는 인코더가 시작도 못 하고 끝나는 데 3초가 넘을 수 있다. 한 장면도 못 만들었으면 다음 인코더로 넘어간다.
+            earlyDeath: Date.now() - started < 3000 || (lastProgressFrame <= 0 && lastProgressSeconds <= 0),
           });
           err.phase = classifyFfmpegFailurePhase(tail);
           finish(reject, err);
@@ -1228,10 +1319,12 @@ module.exports = {
   assessTargetFit,
   computeRetryParams,
   computeTranscodeTimeoutMs,
+  sourceFrameRate,
   encRateArgs,
   encQualityArgs,
   mfQualityFromCrf,
   scaleFilter,
+  outputBaseName,
   reserveOutputPath,
   commitOutputWithoutOverwrite,
   assessOutputIntegrity,

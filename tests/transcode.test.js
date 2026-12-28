@@ -19,6 +19,7 @@ const {
   mfQualityFromCrf,
   scaleFilter,
   reserveOutputPath,
+  commitOutputWithoutOverwrite,
   assessOutputIntegrity,
   MAX_SAFE_VIDEO_KBPS,
   PRESET_MAP,
@@ -556,33 +557,36 @@ test('TranscodeJob stops after 3 retries and keeps the smallest result when stil
   }
 });
 
-test('target size presets prefer libopenh264 over h264_mf when both are available', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-encoder-pref-'));
-  try {
-    const input = path.join(dir, 'sample.mp4');
-    fs.writeFileSync(input, Buffer.alloc(1024));
-    const output = reserveOutputPath({ dir, baseName: 'sample', ext: '.mp4' });
-    const used = [];
-    const spawnImpl = createFakeSpawn([
-      (proc, args) => {
-        used.push(args[args.indexOf('-c:v') + 1]);
-        fs.writeFileSync(args[args.length - 1], Buffer.alloc(1024));
-        proc.emit('close', 0);
-      },
-    ]);
-    const job = new TranscodeJob({
-      ffmpegBin: 'fake-ffmpeg',
-      input,
-      output,
-      presetKey: 'discord-10mb',
-      duration: 60,
-      encoders: ['h264_mf', 'libopenh264'],
-      spawnImpl,
-    });
-    await job.run();
-    assert.deepEqual(used, ['libopenh264']);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+test('presets that promise a size prefer libopenh264 over h264_mf when both are available', async () => {
+  for (const presetKey of ['discord-10mb', 'bitrate-half']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-encoder-pref-'));
+    try {
+      const input = path.join(dir, 'sample.mp4');
+      fs.writeFileSync(input, Buffer.alloc(1024));
+      const output = reserveOutputPath({ dir, baseName: 'sample', ext: '.mp4' });
+      const used = [];
+      const spawnImpl = createFakeSpawn([
+        (proc, args) => {
+          used.push(args[args.indexOf('-c:v') + 1]);
+          fs.writeFileSync(args[args.length - 1], Buffer.alloc(1024));
+          proc.emit('close', 0);
+        },
+      ]);
+      const job = new TranscodeJob({
+        ffmpegBin: 'fake-ffmpeg',
+        input,
+        output,
+        presetKey,
+        duration: 60,
+        inputBitrate: 1000000,
+        encoders: ['h264_mf', 'libopenh264'],
+        spawnImpl,
+      });
+      await job.run();
+      assert.deepEqual(used, ['libopenh264']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -767,6 +771,41 @@ test('M6: stall watchdog fires when stderr emits noise without advancing time= o
     clearInterval(spamTimer);
     assert.deepEqual(fs.readdirSync(dir), ['stuck.mp4']);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('time spent asleep does not count as a stalled encoder', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-sleep-'));
+  const realNow = Date.now;
+  let slept = 0;
+  Date.now = () => realNow() + slept;
+  try {
+    const input = path.join(dir, 'nap.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const output = reserveOutputPath({ dir, baseName: 'nap', ext: '.mp4' });
+    const spawnImpl = createFakeSpawn([
+      (proc, args) => {
+        fs.writeFileSync(args[args.length - 1], Buffer.alloc(256));
+        setTimeout(() => { slept = 8 * 60 * 60 * 1000; }, 300);
+        setTimeout(() => { proc.exitCode = 0; proc.emit('close', 0); }, 700);
+      },
+    ]);
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output,
+      presetKey: 'web-720p',
+      duration: 0,
+      encoders: ['libopenh264'],
+      timeoutMs: 60 * 60 * 1000,
+      stallTimeoutMs: 600,
+      spawnImpl,
+    });
+    const result = await job.run();
+    assert.equal(result.output, output);
+  } finally {
+    Date.now = realNow;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1128,4 +1167,222 @@ test('ffmpeg permission failures are tagged with the failing side (input vs outp
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+test('a source slower than the target keeps its own frame rate instead of being raised', () => {
+  const { sourceFrameRate } = require('../electron/transcode');
+  const info = (avg, r) => ({ streams: [{ codec_type: 'video', avg_frame_rate: avg, r_frame_rate: r }] });
+  const filterFor = (source, override) => {
+    const args = PRESET_MAP['discord-25mb'].buildArgs({
+      input: 'a.mp4', output: 'b.mp4', duration: 30, enc: 'libopenh264', override, inputFrameRate: sourceFrameRate(source),
+    });
+    return args[args.indexOf('-vf') + 1].split(',')[0];
+  };
+  assert.equal(filterFor(info('24000/1001', '24000/1001')), 'fps=24000/1001');
+  assert.equal(filterFor(info('24/1', '24/1'), { fps: 15 }), 'fps=15');
+  assert.equal(filterFor(info('60/1', '60/1')), 'fps=30');
+  // 가변 프레임, 값이 없는 영상, 아주 느린 영상은 전처럼 30
+  assert.equal(filterFor(info('12/1', '90000/1')), 'fps=30');
+  assert.equal(filterFor(info('0/0', '0/0')), 'fps=30');
+  assert.equal(filterFor(info('1/1', '1/1')), 'fps=30');
+  assert.equal(filterFor(null), 'fps=30');
+});
+
+test('half bitrate preset rounds odd picture sizes down to even ones the H.264 encoders accept', () => {
+  const args = PRESET_MAP['bitrate-half'].buildArgs({ input: 'a.webm', output: 'b.mp4', inputBitrate: 1000000, enc: 'libopenh264' });
+  assert.ok(args.includes('-vf'), 'picture size must be adjusted');
+  const [, width, height] = /^scale='([^']+)':'([^']+)'/.exec(args[args.indexOf('-vf') + 1]);
+  const evaluate = (expr, iw, ih) => Function('iw', 'ih', 'max', 'trunc', `return ${expr}`)(iw, ih, Math.max, Math.trunc);
+  for (const [iw, ih, w, h] of [[321, 241, 320, 240], [1920, 1080, 1920, 1080], [1, 7, 2, 6]]) {
+    assert.equal(evaluate(width, iw, ih), w);
+    assert.equal(evaluate(height, iw, ih), h);
+  }
+});
+
+test('every video preset saves 8-bit 4:2:0 so HDR and 4:4:4 sources stay playable', () => {
+  for (const preset of Object.values(PRESET_MAP)) {
+    if (preset.ext !== '.mp4') continue;
+    const args = preset.buildArgs({ input: 'a.mov', output: 'b.mp4', duration: 30, inputBitrate: 1000000, enc: 'h264_nvenc' });
+    assert.match(args[args.indexOf('-vf') + 1], /,format=yuv420p$/, preset.key);
+  }
+});
+
+test('real FFmpeg E2E: a 10-bit source becomes 8-bit 4:2:0', { skip: !HAS_REAL_FFMPEG }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-hdr-'));
+  try {
+    const input = path.join(dir, 'ten-bit.mkv');
+    runRealFfmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30:d=1', '-pix_fmt', 'yuv420p10le', '-c:v', 'ffv1', input], '10-bit source');
+    const job = new TranscodeJob({
+      ffmpegBin: REAL_FFMPEG,
+      input,
+      output: reserveOutputPath({ dir, baseName: 'ten-bit', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+    });
+    const result = await job.run();
+    const probe = spawnSync(REAL_FFPROBE, ['-v', 'error', '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', result.output], { windowsHide: true, encoding: 'utf8' });
+    assert.equal(probe.stdout.trim(), 'yuv420p');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the silent pass that finishes a large file is not mistaken for a stalled encoder', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-finalize-'));
+  try {
+    const input = path.join(dir, 'big.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const run = (outputBytes) => new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output: reserveOutputPath({ dir, baseName: 'big', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      stallTimeoutMs: 100,
+      spawnImpl: createFakeSpawn([
+        (proc, args) => {
+          fs.writeFileSync(args[args.length - 1], Buffer.alloc(outputBytes));
+          proc.stderr.emit('data', Buffer.from('frame=   30 time=00:00:01.00 bitrate=1kbits/s\r'));
+          proc.stderr.emit('data', Buffer.from('[mp4 @ 0x55d] Starting second pass: moving the moov atom to the beginning of the file\n'));
+          const done = setTimeout(() => proc.emit('close', 0), 700);
+          proc.on('close', () => clearTimeout(done));
+        },
+      ]),
+    }).run();
+    const result = await run(5000 * 1000);
+    assert.equal(result.ok, true);
+    // 옮길 것이 거의 없는데도 조용하면 여전히 멈춘 것이다.
+    await assert.rejects(() => run(16), (err) => err.code === 'STALLED');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a full disk stays in the error message even when many closing lines follow it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-full-'));
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output: reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      spawnImpl: createFakeSpawn([
+        (proc) => {
+          const closing = Array.from({ length: 40 }, (_, i) => `[enc @ 0x1] statistics ${i}`).join('\n');
+          proc.stderr.emit('data', Buffer.from(`[out#0/mp4 @ 0x1] Error writing trailer: No space left on device\n${closing}\nConversion failed!\n`));
+          proc.emit('close', 1);
+        },
+      ]),
+    });
+    await assert.rejects(() => job.run(), /No space left on device[\s\S]*Conversion failed!/);
+    assert.deepEqual(fs.readdirSync(dir), ['movie.mp4']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an encoder that fails late without producing a frame still hands over to the next one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-late-fail-'));
+  const realNow = Date.now;
+  let skipped = 0;
+  Date.now = () => realNow() + skipped;
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const used = [];
+    const run = (firstLine) => new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output: reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['h264_nvenc', 'libopenh264'],
+      spawnImpl: createFakeSpawn([
+        (proc, args) => {
+          used.push(args[args.indexOf('-c:v') + 1]);
+          skipped += 4000;
+          proc.stderr.emit('data', Buffer.from(`${firstLine}\nConversion failed!\n`));
+          proc.emit('close', 1);
+        },
+        (proc, args) => {
+          used.push(args[args.indexOf('-c:v') + 1]);
+          fs.writeFileSync(args[args.length - 1], 'compressed-result');
+          proc.stderr.emit('data', Buffer.from('frame=   30 time=00:00:01.00 bitrate=1kbits/s\n'));
+          proc.emit('close', 0);
+        },
+      ]),
+    }).run();
+    const result = await run('frame=    0 fps=0.0 q=0.0 Lsize=       0kB time=N/A bitrate=N/A speed=N/A');
+    assert.equal(result.usedEncoder, 'libopenh264');
+    assert.deepEqual(used, ['h264_nvenc', 'libopenh264']);
+    // 이미 압축이 진행된 뒤의 실패는 전처럼 바로 알린다.
+    await assert.rejects(() => run('frame=  900 fps=30 time=00:00:30.00 bitrate=1kbits/s'), (err) => err.code === 'FFMPEG_FAILED');
+  } finally {
+    Date.now = realNow;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('drives without hard links get the finished file in one move, never a half-copied one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-exfat-'));
+  try {
+    const copies = [];
+    const driveWithoutLinks = (overrides = {}) => ({
+      ...fs,
+      promises: {
+        ...fs.promises,
+        link: async () => { throw Object.assign(new Error('links are not supported'), { code: 'EPERM' }); },
+        copyFile: async (...args) => { copies.push(args[1]); return fs.promises.copyFile(...args); },
+        ...overrides,
+      },
+    });
+    const temp = path.join(dir, 'temp.mp4');
+    const preferred = path.join(dir, 'clip_압축.mp4');
+    fs.writeFileSync(preferred, 'user file');
+    fs.writeFileSync(temp, 'result');
+    const moved = await commitOutputWithoutOverwrite(temp, preferred, { fsModule: driveWithoutLinks() });
+    assert.equal(path.basename(moved), 'clip_압축_2.mp4');
+    assert.equal(fs.readFileSync(moved, 'utf8'), 'result');
+    assert.equal(fs.readFileSync(preferred, 'utf8'), 'user file');
+    assert.deepEqual(copies.filter((target) => target !== preferred), []);
+
+    // 옮길 수 없으면 잡아 둔 이름을 비우고 전처럼 복사한다.
+    fs.writeFileSync(temp, 'second');
+    const locked = driveWithoutLinks({ rename: async () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); } });
+    const copied = await commitOutputWithoutOverwrite(temp, preferred, { fsModule: locked });
+    assert.equal(path.basename(copied), 'clip_압축_3.mp4');
+    assert.equal(fs.readFileSync(copied, 'utf8'), 'second');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['clip_압축.mp4', 'clip_압축_2.mp4', 'clip_압축_3.mp4', 'temp.mp4']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('half bitrate preset asks for half of the source, light sources included', () => {
+  const planned = (sourceKbps) => {
+    const args = PRESET_MAP['bitrate-half'].buildArgs({ input: 'a.mp4', output: 'b.mp4', inputBitrate: sourceKbps * 1000, enc: 'libopenh264' });
+    return { video: parseInt(args[args.indexOf('-b:v') + 1], 10), audio: parseInt(args[args.indexOf('-b:a') + 1], 10) };
+  };
+  for (const sourceKbps of [260, 325, 400, 599, 600, 1000]) {
+    const { video, audio } = planned(sourceKbps);
+    assert.ok(Math.abs(video + audio - sourceKbps / 2) <= 1, `${sourceKbps} kbps source got ${video} + ${audio}`);
+  }
+  for (const sourceKbps of [150, 200]) {
+    const { video, audio } = planned(sourceKbps);
+    assert.ok(video + audio < sourceKbps, `${sourceKbps} kbps source got ${video} + ${audio}`);
+  }
+  // 보통 영상은 전과 같다.
+  assert.deepEqual(planned(4000), { video: 1904, audio: 96 });
+});
+
+test('encoder check uses a picture large enough for NVIDIA cards', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'electron', 'transcode.js'), 'utf8');
+  const [, width, height] = /testsrc=duration=0\.1:size=(\d+)x(\d+)/.exec(source);
+  assert.ok(Number(width) >= 256 && Number(height) >= 144, `${width}x${height}`);
 });

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard, powerSaveBlocker, Notification } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,6 +9,7 @@ const {
   listPresets,
   detectEncoders,
   assessTargetFit,
+  outputBaseName,
 } = require('./transcode');
 const { runFfprobe } = require('./ffprobe');
 const { TranscodeManager, extractProbeMetrics } = require('./job-manager');
@@ -31,6 +32,7 @@ const {
   writeJsonFileAtomic,
   sanitizeSettings,
   sanitizeWindowBounds,
+  fitBoundsToWorkArea,
   prepareJobsForSave,
   normalizeJobsFile,
   MAX_STORE_BYTES,
@@ -109,6 +111,8 @@ Menu.setApplicationMenu(null);
 let win = null;
 let allowedAppUrl = '';
 let batchRunning = false;
+let batchCancelled = false;
+let doneNotice = null; // 알림을 누를 때까지 지워지지 않게 붙잡아 둔다
 let forceClosing = false;
 let closeDialogOpen = false;
 let quitCleanupDone = false;
@@ -196,7 +200,10 @@ function patchSettings(patch) {
 
 function displayWorkAreas() {
   try {
-    return screen.getAllDisplays().map((d) => d.workArea);
+    const primaryId = screen.getPrimaryDisplay?.()?.id;
+    return screen.getAllDisplays()
+      .sort((a, b) => Number(b.id === primaryId) - Number(a.id === primaryId))
+      .map((d) => d.workArea);
   } catch {
     return [];
   }
@@ -232,14 +239,15 @@ function isPlausibleOutputForInput(inputPath, outputPath) {
   if (inputPath.includes('\0') || outputPath.includes('\0')) return false;
   const ext = path.extname(outputPath).toLowerCase();
   if (ext !== '.mp4' && ext !== '.mp3') return false;
-  const inputBase = path.basename(inputPath).replace(/\.[^.]+$/, '');
-  if (!inputBase) return false;
   const outputBase = path.basename(outputPath, ext);
-  const expected = `${inputBase}_압축`;
-  let nameMatches = outputBase === expected;
-  if (!nameMatches && outputBase.startsWith(`${expected}_`)) {
-    nameMatches = /^\d+$/.test(outputBase.slice(expected.length + 1));
-  }
+  // 예전 버전은 긴 이름도 줄이지 않고 저장했다. 그때 만든 결과도 앱이 만든 파일로 알아본다.
+  const fullBase = path.basename(inputPath).replace(/\.[^.]+$/, '');
+  const nameMatches = [outputBaseName(inputPath), fullBase].some((inputBase) => {
+    if (!inputBase) return false;
+    const expected = `${inputBase}_압축`;
+    if (outputBase === expected) return true;
+    return outputBase.startsWith(`${expected}_`) && /^\d+$/.test(outputBase.slice(expected.length + 1));
+  });
   if (!nameMatches) return false;
   const inputDir = normalizePathKey(path.dirname(path.resolve(inputPath)));
   const outputDir = normalizePathKey(path.dirname(path.resolve(outputPath)));
@@ -444,16 +452,16 @@ function createWindow() {
   } catch { /* fallback to resolved */ }
   allowedAppUrl = pathToFileURL(canonicalIndex).href;
 
-  const restoredBounds = restorableWindowBounds();
+  const areas = displayWorkAreas();
+  const bounds = fitBoundsToWorkArea(restorableWindowBounds() || { width: 900, height: 760 }, areas);
+  const minimum = fitBoundsToWorkArea({ ...bounds, width: 640, height: 540 }, areas);
   win = new BrowserWindow({
     icon: app.isPackaged
       ? path.join(process.resourcesPath, 'brand', 'app.ico')
       : path.join(__dirname, '..', 'resources', 'brand', 'app.ico'),
-    width: restoredBounds?.width || 900,
-    height: restoredBounds?.height || 760,
-    ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
-    minWidth: 640,
-    minHeight: 540,
+    ...bounds,
+    minWidth: minimum.width,
+    minHeight: minimum.height,
     title: '싹싹압축기',
     show: false,
     titleBarStyle: 'hidden',
@@ -747,16 +755,43 @@ handleTrusted('assess-fit', (_e, args) => {
   });
 });
 
+// 진행률을 모르면 작업표시줄에 움직이는 막대만 보여 준다. null 이 아닌 0~1 만 비율로 쓴다.
+function showTaskbarProgress(ratio) {
+  if (!win || win.isDestroyed()) return;
+  win.setProgressBar(Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 2);
+}
+
+// 다른 일을 하는 동안 끝났을 때만 알린다. 창을 보고 있으면 화면의 안내로 충분하다.
+function notifyBatchDone() {
+  if (!win || win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return;
+  doneNotice = new Notification({ title: '압축을 마쳤어요', body: '싹싹압축기에서 결과를 확인해 주세요.' });
+  doneNotice.on('click', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+  doneNotice.show();
+}
+
 handleTrusted('transcode', async (e, payload) => {
   // 설치 프로그램을 띄운 뒤 앱이 닫히기까지의 짧은 틈에 압축을 시작하면 끊기므로 시작하지 않는다
   if (updateFlow.handedOff) {
     return { ok: false, cancelled: false, code: 'UPDATING', phase: 'input', message: '업데이트를 마치는 중이라 지금은 압축을 시작할 수 없어요. 앱이 다시 켜지면 눌러 주세요.' };
   }
-  const result = await jobManager.transcode(payload, {
-    onProgress: (p) => {
-      if (!e.sender.isDestroyed()) e.sender.send('progress', p);
-    },
-  });
+  // 압축하는 동안 PC 가 저절로 절전에 들어가지 않게 한다. 화면은 꺼져도 된다.
+  const blockerId = powerSaveBlocker.start('prevent-app-suspension');
+  let result;
+  try {
+    result = await jobManager.transcode(payload, {
+      onProgress: (p) => {
+        if (!e.sender.isDestroyed()) e.sender.send('progress', p);
+        showTaskbarProgress(p?.ratio);
+      },
+    });
+  } finally {
+    powerSaveBlocker.stop(blockerId);
+  }
   if (result?.ok && result.output) {
     rememberProducedOutput(result.output, payload?.input);
   }
@@ -764,6 +799,7 @@ handleTrusted('transcode', async (e, payload) => {
 });
 
 handleTrusted('cancel', () => {
+  batchCancelled = true;
   const cancelledJob = jobManager.cancel();
   let cancelledProbes = 0;
   for (const controller of activeProbeControllers) {
@@ -776,7 +812,14 @@ handleTrusted('cancel', () => {
 });
 
 handleTrusted('set-batch-running', (_e, active) => {
+  const finished = batchRunning && !active;
   batchRunning = Boolean(active);
+  if (batchRunning) {
+    batchCancelled = false;
+    return;
+  }
+  if (win && !win.isDestroyed()) win.setProgressBar(-1);
+  if (finished && !batchCancelled && !forceClosing) notifyBatchDone();
 });
 
 function saveJobs(items) {

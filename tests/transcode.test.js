@@ -1255,3 +1255,30 @@ test('the silent pass that finishes a large file is not mistaken for a stalled e
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a full disk stays in the error message even when many closing lines follow it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-full-'));
+  try {
+    const input = path.join(dir, 'movie.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const job = new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output: reserveOutputPath({ dir, baseName: 'movie', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      spawnImpl: createFakeSpawn([
+        (proc) => {
+          const closing = Array.from({ length: 40 }, (_, i) => `[enc @ 0x1] statistics ${i}`).join('\n');
+          proc.stderr.emit('data', Buffer.from(`[out#0/mp4 @ 0x1] Error writing trailer: No space left on device\n${closing}\nConversion failed!\n`));
+          proc.emit('close', 1);
+        },
+      ]),
+    });
+    await assert.rejects(() => job.run(), /No space left on device[\s\S]*Conversion failed!/);
+    assert.deepEqual(fs.readdirSync(dir), ['movie.mp4']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

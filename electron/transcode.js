@@ -900,12 +900,14 @@ class TranscodeJob {
       let lastProgressFrame = -1;
       let pendingLine = '';
       let prematureEnd = false;
+      let diskFullLine = '';
       const mapping = new Map();
       const readLine = (line) => {
         if (!line.trim()) return;
         this.stderrTail.push(line);
         if (this.stderrTail.length > 30) this.stderrTail.shift();
         if (PREMATURE_END_RE.test(line)) prematureEnd = true;
+        if (/: No space left on device\s*$/i.test(line)) diskFullLine = line;
         const link = STREAM_MAP_RE.exec(line);
         if (link) mapping.set(Number(link[2]), Number(link[1]));
         if (FINALIZE_START_RE.test(line)) waitForFinalize();
@@ -1003,7 +1005,10 @@ class TranscodeJob {
           this.usedEncoder = enc;
           finish(resolve, { seconds: lastProgressSeconds > 0 ? lastProgressSeconds : 0, mapping, prematureEnd });
         } else {
-          const tail = this.stderrTail.slice(-8).join('\n');
+          const lastLines = this.stderrTail.slice(-8);
+          // 뒤따르는 통계 줄에 밀려 저장 공간 부족이라는 진짜 원인이 빠지지 않게 한다.
+          if (diskFullLine && !lastLines.includes(diskFullLine)) lastLines.unshift(diskFullLine);
+          const tail = lastLines.join('\n');
           const err = createTranscodeError(`ffmpeg exited ${code}\n${tail}`, 'FFMPEG_FAILED', {
             earlyDeath: Date.now() - started < 3000,
           });

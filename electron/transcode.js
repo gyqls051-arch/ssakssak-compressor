@@ -598,12 +598,16 @@ const PRESET_MAP = {
       if (!inputBitrate || inputBitrate <= 0) {
         throw createTranscodeError('원본 영상의 비트레이트 정보가 없습니다 (ffprobe 결과 누락)', 'NO_BITRATE');
       }
-      const targetKbps = Math.max(200, Math.floor(inputBitrate / 1000 * 0.5 - 96));
+      // 화질을 지키는 하한(200kbps)이 원본보다 높으면 '절반'이 오히려 커진다. 아주 가벼운 원본은 하한과 소리를 원본에 맞춰 낮춘다.
+      const sourceKbps = inputBitrate / 1000;
+      const audioKbps = sourceKbps < 300 ? DEFAULT_MIN_AUDIO_KBPS : 96;
+      const floorKbps = Math.min(200, Math.max(MIN_CAPPED_VIDEO_KBPS, Math.floor(sourceKbps * SOURCE_CAP_RATIO - audioKbps)));
+      const targetKbps = Math.max(floorKbps, Math.floor(sourceKbps * 0.5 - audioKbps));
       return [
         '-i', input,
         '-c:v', enc, ...encRateArgs(enc, targetKbps),
         '-vf', `${EVEN_SIZE_FILTER},${PIXEL_FILTER}`,
-        '-c:a', 'aac', '-b:a', '96k',
+        '-c:a', 'aac', '-b:a', `${audioKbps}k`,
         ...COMMON_OUT(output),
       ];
     },

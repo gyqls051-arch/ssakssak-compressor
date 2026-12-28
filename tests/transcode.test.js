@@ -1360,3 +1360,17 @@ test('drives without hard links get the finished file in one move, never a half-
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('half bitrate preset never asks for more than a light source already has', () => {
+  const planned = (sourceKbps) => {
+    const args = PRESET_MAP['bitrate-half'].buildArgs({ input: 'a.mp4', output: 'b.mp4', inputBitrate: sourceKbps * 1000, enc: 'libopenh264' });
+    return { video: parseInt(args[args.indexOf('-b:v') + 1], 10), audio: parseInt(args[args.indexOf('-b:a') + 1], 10) };
+  };
+  for (const sourceKbps of [150, 200, 230, 299, 300, 330]) {
+    const { video, audio } = planned(sourceKbps);
+    assert.ok(video + audio < sourceKbps, `${sourceKbps} kbps source got ${video} + ${audio}`);
+  }
+  // 보통 영상은 전과 같다.
+  assert.deepEqual(planned(400), { video: 200, audio: 96 });
+  assert.deepEqual(planned(4000), { video: 1904, audio: 96 });
+});

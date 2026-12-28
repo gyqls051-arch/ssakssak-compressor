@@ -779,6 +779,38 @@ test('a finished update is announced on the first screen, not inside the closed 
   assert.match(document.querySelector('#summaryText').textContent, /업데이트했어요. 지금 v1\.0\.7/);
 });
 
+test('finished files can all be run again for another preset, but not for the same one', async () => {
+  const ran = [];
+  const { document, ssak } = finishedSetup({
+    transcode: async ({ input }) => {
+      ran.push(input);
+      return { ok: true, output: `${input}_압축.mp4`, outSize: 500, inputSize: 1000 };
+    },
+  });
+  const base = await ssak.presets();
+  const now = base.settings?.presetKey || base.presets[0].key;
+  const presets = [...base.presets, { key: 'other', label: 'Other', description: 'x' }];
+  ssak.presets = async () => ({ ...base, presets, persistedJobs: [
+    { path: 'G:\\media\\a.mp4', state: '완료', presetKey: 'other' },
+    { path: 'G:\\media\\b.mp4', state: '완료', presetKey: now },
+  ] });
+  const api = await boot(document, ssak);
+  const go = document.querySelector('#go');
+  assert.equal(go.disabled, false);
+  assert.equal(go.textContent, '모두 다시 압축');
+  assert.match(document.querySelector('#actionHint').textContent, /끝난 영상 1개를 이 용도로/);
+  await api.runBatch();
+  assert.deepEqual(ran, ['G:\\media\\a.mp4']);
+  assert.equal(go.disabled, true);
+  assert.match(document.querySelector('#actionHint').textContent, /모두 끝났어요/);
+  // 용도를 바꾸면 단추가 바로 켜진다.
+  const other = document.querySelector('#presetTiles').children[1].children[0];
+  other.checked = true;
+  other.dispatch('change');
+  assert.equal(go.disabled, false);
+  assert.match(document.querySelector('#actionHint').textContent, /끝난 영상 2개를/);
+});
+
 test('after a cancel the hint points at the enabled start button for retrying', async () => {
   let calls = 0;
   const { document, ssak } = finishedSetup({

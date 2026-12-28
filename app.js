@@ -533,7 +533,9 @@ function isMissingSource(q) {
 }
 
 // ‘압축 시작’이 실제로 돌릴 영상. 새로 넣은 영상이 남아 있으면 전에 실패한 영상은 빼고, 없을 때만 다시 돌린다.
+// 모두 끝났으면 다른 용도로 끝낸 영상을 지금 고른 용도로 다시 돌릴 수 있다.
 function batchTargets() {
+  if (queue.every((q) => TERMINAL_STATES.has(q.state))) return queue.filter((q) => q.presetKey && q.presetKey !== presetKey);
   const pending = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
   const hasWaiting = pending.some((q) => WAITING_STATES.has(q.state));
   return hasWaiting ? pending.filter((q) => q.state !== '실패') : pending;
@@ -565,6 +567,8 @@ function renderStatus() {
   if (running) {
     const position = batchPosition ? `${batchPosition.total}개 중 ${batchPosition.index}번째 · ` : '';
     setText(actionHint, `${position}${name}`);
+  } else if (count.done === total && batchTargets().length) {
+    setText(actionHint, `${name} · 끝난 영상 ${batchTargets().length}개를 이 용도로 다시 압축할 수 있어요`);
   } else if (count.done === total) {
     setText(actionHint, '모두 끝났어요. 영상을 더 넣거나 카드에서 다시 압축할 수 있어요');
   } else {
@@ -581,11 +585,12 @@ function renderStatus() {
 function updateControls() {
   const missingItems = queue.filter(isMissingSource);
   const pendingItems = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
-  const runnable = pendingItems.length > 0 || missingItems.length > 0;
+  const again = !pendingItems.length && !missingItems.length && batchTargets().length > 0;
+  const runnable = pendingItems.length > 0 || missingItems.length > 0 || again;
   const onlyMissing = pendingItems.length === 0 && missingItems.length > 0;
   const hadFocus = document.activeElement === go;
   go.disabled = !queue.length || !runnable || running || !presetsData.length;
-  go.textContent = running ? '압축 중' : (onlyMissing ? '파일 바꾸기' : '압축 시작');
+  go.textContent = running ? '압축 중' : (onlyMissing ? '파일 바꾸기' : again ? '모두 다시 압축' : '압축 시작');
   primaryAction = !running && onlyMissing ? 'replace' : 'run';
   cancelBtn.disabled = !running;
   cancelBtn.hidden = !running;
@@ -1499,7 +1504,7 @@ function renderPresetTiles() {
       presetKey = p.key;
       saveSelectedPreset();
       setText(presetHint, p.description || '');
-      renderStatus();
+      updateControls();
       void updatePreWarnings();
     });
     tile.append(input, make('small', '', p.place || p.label), make('b', '', p.value || ''));

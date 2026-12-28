@@ -363,7 +363,7 @@ async function flowGroup() {
         $A = [System.Windows.Automation.AutomationElement]; $S = [System.Windows.Automation.TreeScope]
         $byPid = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, ${app.child.pid})
         foreach ($w in $A::RootElement.FindAll($S::Subtree, $byPid)) {
-          if ($w.Current.Name -eq '중단하고 닫기') { $w.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; break }
+          if ($w.Current.Name -eq '중단하고 닫기' -and $w.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { $w.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; break }
           if ($w.Current.Name) { "$($w.Current.ControlType.ProgrammaticName):$($w.Current.Name)" }
         }`);
       info(`dialog: ${pressed.out.replace(/\s+/g, ' ').slice(0, 900)} ${pressed.err.slice(0, 300)}`);
@@ -381,6 +381,6 @@ async function flowGroup() {
   const bad = results.filter((r) => !r.ok);
   console.log(`\n${results.length - bad.length} OK, ${bad.length} BAD`);
   for (const r of bad) console.log(`  BAD ${r.name}`);
-  try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* 폴더 창이 열려 있을 수 있다 */ }
+  try { process.chdir(os.tmpdir()); fs.rmSync(work, { recursive: true, force: true }); } catch { /* 폴더 창이 열려 있을 수 있다 */ }
   process.exit(bad.length ? 1 : 0);
 })();

@@ -6,7 +6,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function powershell(script) {
-  const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 90000 });
+  const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`], { encoding: 'utf8', windowsHide: true, timeout: 90000 });
   return { out: String(r.stdout || '').trim(), err: String(r.stderr || '').trim(), code: r.status };
 }
 

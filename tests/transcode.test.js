@@ -1194,3 +1194,32 @@ test('half bitrate preset rounds odd picture sizes down to even ones the H.264 e
     assert.equal(evaluate(height, iw, ih), h);
   }
 });
+
+test('every video preset saves 8-bit 4:2:0 so HDR and 4:4:4 sources stay playable', () => {
+  for (const preset of Object.values(PRESET_MAP)) {
+    if (preset.ext !== '.mp4') continue;
+    const args = preset.buildArgs({ input: 'a.mov', output: 'b.mp4', duration: 30, inputBitrate: 1000000, enc: 'h264_nvenc' });
+    assert.match(args[args.indexOf('-vf') + 1], /,format=yuv420p$/, preset.key);
+  }
+});
+
+test('real FFmpeg E2E: a 10-bit source becomes 8-bit 4:2:0', { skip: !HAS_REAL_FFMPEG }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-hdr-'));
+  try {
+    const input = path.join(dir, 'ten-bit.mkv');
+    runRealFfmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30:d=1', '-pix_fmt', 'yuv420p10le', '-c:v', 'ffv1', input], '10-bit source');
+    const job = new TranscodeJob({
+      ffmpegBin: REAL_FFMPEG,
+      input,
+      output: reserveOutputPath({ dir, baseName: 'ten-bit', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+    });
+    const result = await job.run();
+    const probe = spawnSync(REAL_FFPROBE, ['-v', 'error', '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', result.output], { windowsHide: true, encoding: 'utf8' });
+    assert.equal(probe.stdout.trim(), 'yuv420p');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

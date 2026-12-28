@@ -55,6 +55,10 @@ function scaleFilter(maxDim) {
 // 화면 크기는 그대로 두되, H.264 인코더가 받지 않는 홀수 가로·세로만 1픽셀 줄인다.
 const EVEN_SIZE_FILTER = "scale='max(2,trunc(iw/2)*2)':'max(2,trunc(ih/2)*2)':flags=lanczos";
 
+// HDR(10비트)·4:4:4 원본도 휴대폰과 메신저에서 재생되는 8비트 4:2:0 으로 저장한다.
+// 그대로 넘기면 그래픽 카드 인코더가 거절하거나 재생되지 않는 H.264 가 나온다.
+const PIXEL_FILTER = 'format=yuv420p';
+
 // 목표 용량 프리셋에서 길이에 맞춰 해상도·프레임 수를 낮추는 사다리 (긴 변 기준, 짝수)
 const RESOLUTION_LADDER = [1920, 1280, 854, 640, 480, 426, 320, 240];
 const FPS_LADDER = [30, 24, 15, 12, 10];
@@ -455,7 +459,7 @@ function buildTargetSizeArgs({
   return [
     '-i', input,
     '-c:v', enc, ...encRateArgs(enc, videoKbps),
-    '-vf', `fps=${fps},${scaleFilter(maxWidth)}`,
+    '-vf', `fps=${fps},${scaleFilter(maxWidth)},${PIXEL_FILTER}`,
     '-c:a', 'aac', '-b:a', `${audioKbps}k`,
     ...COMMON_OUT(output),
   ];
@@ -527,7 +531,7 @@ const PRESET_MAP = {
     buildArgs: ({ input, output, enc }) => [
       '-i', input,
       '-c:v', enc, ...encQualityArgs(enc, 23),
-      '-vf', scaleFilter(1920),
+      '-vf', `${scaleFilter(1920)},${PIXEL_FILTER}`,
       '-c:a', 'aac', '-b:a', '192k',
       ...COMMON_OUT(output),
     ],
@@ -544,7 +548,7 @@ const PRESET_MAP = {
     buildArgs: ({ input, output, enc }) => [
       '-i', input,
       '-c:v', enc, ...encQualityArgs(enc, 28),
-      '-vf', scaleFilter(1280),
+      '-vf', `${scaleFilter(1280)},${PIXEL_FILTER}`,
       '-c:a', 'aac', '-b:a', '128k',
       ...COMMON_OUT(output),
     ],
@@ -566,7 +570,7 @@ const PRESET_MAP = {
       return [
         '-i', input,
         '-c:v', enc, ...encRateArgs(enc, targetKbps),
-        '-vf', EVEN_SIZE_FILTER,
+        '-vf', `${EVEN_SIZE_FILTER},${PIXEL_FILTER}`,
         '-c:a', 'aac', '-b:a', '96k',
         ...COMMON_OUT(output),
       ];

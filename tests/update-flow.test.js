@@ -76,6 +76,25 @@ test('받아서 확인한 설치 파일을 /S --updated --force-run 으로 실�
   assert.equal(c.flow.handedOff, true); // 앱이 닫히기 전까지 새 압축을 시작하지 않는 표시
 });
 
+test('설치 프로그램을 띄우는 동안에도 새 압축을 막고, 띄우지 못하면 다시 푼다', async (t) => {
+  const c = setup(t);
+  const during = [];
+  const launch = c.flow.updater.launchInstaller.bind(c.flow.updater);
+  c.flow.updater.launchInstaller = (...args) => {
+    during.push(c.flow.handedOff);
+    return launch(...args);
+  };
+  c.exits = true; // 설치 프로그램이 바로 끝나 버린다
+  assert.equal((await c.flow.updateNow('2.0.0')).ok, false);
+  assert.equal(c.flow.handedOff, false);
+  assert.equal((await c.flow.reinstall()).ok, false);
+  assert.equal(c.flow.handedOff, false);
+  c.exits = false;
+  assert.equal((await c.flow.reinstall()).ok, true);
+  assert.equal(c.flow.handedOff, true);
+  assert.deepEqual(during, [true, true, true]);
+});
+
 test('공개키가 비어 있으면 아무것도 하지 않고 다운로드 페이지로 돌린다', async (t) => {
   const c = setup(t);
   c.flow.updater.config = { ...product, publicKey: '' };

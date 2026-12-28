@@ -418,6 +418,20 @@ test('disk full and missing encoder binaries are reported as such, not as a miss
   assert.equal(binApi.getQueue()[0].errorInfo.title, '압축에 필요한 프로그램을 찾지 못했어요');
 });
 
+test('saving only the sound of a silent video says there is no sound', async () => {
+  const silent = finishedSetup({
+    transcode: async () => ({
+      ok: false,
+      code: 'FFMPEG_FAILED',
+      phase: 'output',
+      message: 'ffmpeg exited 234\n[out#0/mp3 @ 0x1] Output file does not contain any stream\nError opening output files: Invalid argument',
+    }),
+  });
+  const api = await boot(silent.document, silent.ssak);
+  await api.runBatch();
+  assert.equal(api.getQueue()[0].errorInfo.title, '이 영상에는 소리가 없어요');
+});
+
 test('failed card and settings offer to report without handing over anything', async () => {
   const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: false, message: 'boom G:\\media\\a.mp4' }) });
   const calls = [];

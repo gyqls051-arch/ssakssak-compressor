@@ -329,6 +329,14 @@ function formatErrorDetails(rawMessage, isProbe = false, errorCode = '', filePat
       raw,
     };
   }
+  if (low.includes('output file does not contain any stream')) {
+    return {
+      title: '이 영상에는 소리가 없어요',
+      cause: '소리만 저장하려 했지만 파일에 소리가 들어 있지 않습니다.',
+      next: '소리가 있는 영상을 고르거나 다른 프리셋을 선택해 주세요.',
+      raw,
+    };
+  }
   if (phase === 'output' && (errorCode === 'ENOENT' || errorCode === 'ENOTDIR' || low.includes('출력 폴더를 찾을 수 없습니다'))) {
     return {
       title: '출력 폴더를 찾을 수 없어요',

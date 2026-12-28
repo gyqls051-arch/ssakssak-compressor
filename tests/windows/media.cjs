@@ -75,7 +75,10 @@ function createMedia(binDir) {
     let worst = { like: 1, psnr: 99 };
     for (const part of [0.1, 0.5, 0.9]) {
       const at = Math.max(0, duration * part);
-      const got = comparePictures(picture(src, at, w, h), picture(out, at, w, h));
+      const shown = picture(src, at, w, h);
+      // 프레임 수가 바뀌면 같은 시각의 장면이 한 칸 어긋날 수 있어 앞뒤 한 칸(1/30초)도 본다.
+      const got = [0, -1 / 30, 1 / 30].map((shift) => comparePictures(shown, picture(out, Math.max(0, at + shift), w, h)))
+        .reduce((a, b) => (b.psnr > a.psnr ? b : a));
       if (got.like < worst.like) worst = got;
     }
     return { like: Number(worst.like.toFixed(3)), psnr: Number(worst.psnr.toFixed(1)) };

@@ -213,12 +213,12 @@ async function limitsGroup() {
 
 // USB 메모리(exFAT)와 꽉 찬 드라이브를 가상 디스크로 만들어 그 위에서 압축한다.
 function mountDisk(letter, megabytes, format) {
-  const image = path.join(work, `${letter}.vhdx`);
-  const script = path.join(work, `${letter}.txt`);
-  fs.writeFileSync(script, `create vdisk file="${image}" maximum=${megabytes} type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=${format} quick label=${letter}\r\nassign letter=${letter}\r\n`, 'utf16le');
-  fs.writeFileSync(script, Buffer.concat([Buffer.from([0xff, 0xfe]), fs.readFileSync(script)]));
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'disk-')); // diskpart 는 한글 경로를 읽지 못한다
+  const image = path.join(plain, `${letter}.vhdx`);
+  const script = path.join(plain, `${letter}.txt`);
+  fs.writeFileSync(script, `create vdisk file="${image}" maximum=${megabytes} type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=${format} quick label=${letter}\r\nassign letter=${letter}\r\n`);
   const r = spawnSync('diskpart', ['/s', script], { encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`diskpart ${r.status}: ${r.stdout.slice(-600)}`);
+  if (r.status !== 0) throw new Error(`diskpart ${r.status}: ${r.stdout.slice(0, 900)}`);
   return `${letter}:\\`;
 }
 

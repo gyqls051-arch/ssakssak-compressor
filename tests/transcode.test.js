@@ -1223,3 +1223,35 @@ test('real FFmpeg E2E: a 10-bit source becomes 8-bit 4:2:0', { skip: !HAS_REAL_F
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the silent pass that finishes a large file is not mistaken for a stalled encoder', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-finalize-'));
+  try {
+    const input = path.join(dir, 'big.mp4');
+    fs.writeFileSync(input, Buffer.alloc(4096));
+    const run = (outputBytes) => new TranscodeJob({
+      ffmpegBin: 'fake-ffmpeg',
+      input,
+      output: reserveOutputPath({ dir, baseName: 'big', ext: '.mp4' }),
+      presetKey: 'web-720p',
+      duration: 1,
+      encoders: ['libopenh264'],
+      stallTimeoutMs: 100,
+      spawnImpl: createFakeSpawn([
+        (proc, args) => {
+          fs.writeFileSync(args[args.length - 1], Buffer.alloc(outputBytes));
+          proc.stderr.emit('data', Buffer.from('frame=   30 time=00:00:01.00 bitrate=1kbits/s\r'));
+          proc.stderr.emit('data', Buffer.from('[mp4 @ 0x55d] Starting second pass: moving the moov atom to the beginning of the file\n'));
+          const done = setTimeout(() => proc.emit('close', 0), 700);
+          proc.on('close', () => clearTimeout(done));
+        },
+      ]),
+    }).run();
+    const result = await run(5000 * 1000);
+    assert.equal(result.ok, true);
+    // 옮길 것이 거의 없는데도 조용하면 여전히 멈춘 것이다.
+    await assert.rejects(() => run(16), (err) => err.code === 'STALLED');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

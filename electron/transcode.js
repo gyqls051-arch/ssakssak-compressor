@@ -16,6 +16,9 @@ const MIN_CAPPED_VIDEO_KBPS = 80;
 const MAX_SAFE_VIDEO_KBPS = 50000;
 const SOURCE_CAP_RATIO = 0.90;
 const DEFAULT_STALL_TIMEOUT_MS = 3 * 60 * 1000;
+// 압축이 끝난 뒤 색인을 파일 앞으로 옮기는 동안 ffmpeg 는 진행을 알리지 않는다. 느린 디스크(1MB/초)로 잡아 그만큼 더 기다린다.
+const FINALIZE_START_RE = /^\[[^\]@]+ @ [0-9a-fx]+\] Starting second pass: moving the moov atom\b/i;
+const FINALIZE_BYTES_PER_MS = 1000;
 const MIN_TRANSCODE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MAX_TRANSCODE_TIMEOUT_MS = 72 * 60 * 60 * 1000;
 
@@ -905,6 +908,7 @@ class TranscodeJob {
         if (PREMATURE_END_RE.test(line)) prematureEnd = true;
         const link = STREAM_MAP_RE.exec(line);
         if (link) mapping.set(Number(link[2]), Number(link[1]));
+        if (FINALIZE_START_RE.test(line)) waitForFinalize();
       };
       this.proc = this.spawnImpl(this.ffmpegBin, args, { windowsHide: true });
 
@@ -916,11 +920,21 @@ class TranscodeJob {
         if (stallTimer) { stallTimer.clear(); stallTimer = null; }
       };
 
-      stallTimer = createAwakeTimer(this.stallTimeoutMs, () => {
+      const startStallTimer = (limitMs) => {
+        stallTimer?.clear();
+        stallTimer = createAwakeTimer(limitMs, () => {
+          if (settled) return;
+          this.stalled = true;
+          terminateProcess(this.proc);
+        });
+      };
+      const waitForFinalize = () => {
         if (settled) return;
-        this.stalled = true;
-        terminateProcess(this.proc);
-      });
+        let bytes = 0;
+        try { bytes = this.fsModule.statSync(targetFile).size; } catch { /* 크기를 모르면 원래 시간만 기다린다 */ }
+        startStallTimer(this.stallTimeoutMs + Math.ceil(bytes / FINALIZE_BYTES_PER_MS));
+      };
+      startStallTimer(this.stallTimeoutMs);
 
       if (Number.isFinite(this.timeoutMs) && this.timeoutMs > 0) {
         overallTimer = createAwakeTimer(this.timeoutMs, () => {

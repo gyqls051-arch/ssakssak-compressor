@@ -19,6 +19,7 @@ const {
   mfQualityFromCrf,
   scaleFilter,
   reserveOutputPath,
+  commitOutputWithoutOverwrite,
   assessOutputIntegrity,
   MAX_SAFE_VIDEO_KBPS,
   PRESET_MAP,
@@ -1321,6 +1322,41 @@ test('an encoder that fails late without producing a frame still hands over to t
     await assert.rejects(() => run('frame=  900 fps=30 time=00:00:30.00 bitrate=1kbits/s'), (err) => err.code === 'FFMPEG_FAILED');
   } finally {
     Date.now = realNow;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('drives without hard links get the finished file in one move, never a half-copied one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-exfat-'));
+  try {
+    const copies = [];
+    const driveWithoutLinks = (overrides = {}) => ({
+      ...fs,
+      promises: {
+        ...fs.promises,
+        link: async () => { throw Object.assign(new Error('links are not supported'), { code: 'EPERM' }); },
+        copyFile: async (...args) => { copies.push(args[1]); return fs.promises.copyFile(...args); },
+        ...overrides,
+      },
+    });
+    const temp = path.join(dir, 'temp.mp4');
+    const preferred = path.join(dir, 'clip_압축.mp4');
+    fs.writeFileSync(preferred, 'user file');
+    fs.writeFileSync(temp, 'result');
+    const moved = await commitOutputWithoutOverwrite(temp, preferred, { fsModule: driveWithoutLinks() });
+    assert.equal(path.basename(moved), 'clip_압축_2.mp4');
+    assert.equal(fs.readFileSync(moved, 'utf8'), 'result');
+    assert.equal(fs.readFileSync(preferred, 'utf8'), 'user file');
+    assert.deepEqual(copies.filter((target) => target !== preferred), []);
+
+    // 옮길 수 없으면 잡아 둔 이름을 비우고 전처럼 복사한다.
+    fs.writeFileSync(temp, 'second');
+    const locked = driveWithoutLinks({ rename: async () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); } });
+    const copied = await commitOutputWithoutOverwrite(temp, preferred, { fsModule: locked });
+    assert.equal(path.basename(copied), 'clip_압축_3.mp4');
+    assert.equal(fs.readFileSync(copied, 'utf8'), 'second');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['clip_압축.mp4', 'clip_압축_2.mp4', 'clip_압축_3.mp4', 'temp.mp4']);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

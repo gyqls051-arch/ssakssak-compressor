@@ -199,13 +199,34 @@ function outputPathForAttempt(parts, attempt) {
   return outputCandidatePath({ dir: parts.dir, baseName: parts.baseName, ext: parts.ext, index: parts.startIndex + attempt - 1 });
 }
 
-// 임시 파일은 그대로 둔다. 지우는 일은 TempRegistry 만 한다.
+// 옮겼으면 참. 이름을 잡지 못했거나 옮기지 못했으면 잡아 둔 빈 파일만 치우고 거짓.
+async function moveOntoReservedName(tempFile, candidate, fsModule) {
+  try {
+    await (await fsModule.promises.open(candidate, 'wx')).close();
+  } catch {
+    return false;
+  }
+  try {
+    await fsModule.promises.rename(tempFile, candidate);
+    return true;
+  } catch {
+    try {
+      if ((await fsModule.promises.stat(candidate)).size === 0) await fsModule.promises.unlink(candidate);
+    } catch { /* 못 치우면 아래 복사가 다음 번호로 저장한다 */ }
+    return false;
+  }
+}
+
+// 임시 파일은 복사했을 때 그대로 둔다. 지우는 일은 TempRegistry 만 한다.
 async function createOutputWithoutOverwrite(tempFile, candidate, fsModule = fs) {
   try {
     await fsModule.promises.link(tempFile, candidate);
     return 'linked';
   } catch (err) {
     if (err && err.code === 'EEXIST') return 'exists';
+    // USB 메모리(exFAT)에는 하드 링크가 없다. 복사하다 앱이 꺼지면 덜 복사된 파일이 결과 이름으로 남으므로,
+    // 빈 파일로 이름부터 잡고(이미 있으면 실패) 그 자리로 한 번에 옮긴다.
+    if (await moveOntoReservedName(tempFile, candidate, fsModule)) return 'moved';
     try {
       await fsModule.promises.copyFile(tempFile, candidate, fsModule.constants?.COPYFILE_EXCL ?? fs.constants.COPYFILE_EXCL);
       return 'copied';

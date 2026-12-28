@@ -31,6 +31,7 @@ const {
   writeJsonFileAtomic,
   sanitizeSettings,
   sanitizeWindowBounds,
+  fitBoundsToWorkArea,
   prepareJobsForSave,
   normalizeJobsFile,
   MAX_STORE_BYTES,
@@ -196,7 +197,10 @@ function patchSettings(patch) {
 
 function displayWorkAreas() {
   try {
-    return screen.getAllDisplays().map((d) => d.workArea);
+    const primaryId = screen.getPrimaryDisplay?.()?.id;
+    return screen.getAllDisplays()
+      .sort((a, b) => Number(b.id === primaryId) - Number(a.id === primaryId))
+      .map((d) => d.workArea);
   } catch {
     return [];
   }
@@ -444,16 +448,16 @@ function createWindow() {
   } catch { /* fallback to resolved */ }
   allowedAppUrl = pathToFileURL(canonicalIndex).href;
 
-  const restoredBounds = restorableWindowBounds();
+  const areas = displayWorkAreas();
+  const bounds = fitBoundsToWorkArea(restorableWindowBounds() || { width: 900, height: 760 }, areas);
+  const minimum = fitBoundsToWorkArea({ ...bounds, width: 640, height: 540 }, areas);
   win = new BrowserWindow({
     icon: app.isPackaged
       ? path.join(process.resourcesPath, 'brand', 'app.ico')
       : path.join(__dirname, '..', 'resources', 'brand', 'app.ico'),
-    width: restoredBounds?.width || 900,
-    height: restoredBounds?.height || 760,
-    ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
-    minWidth: 640,
-    minHeight: 540,
+    ...bounds,
+    minWidth: minimum.width,
+    minHeight: minimum.height,
     title: '싹싹압축기',
     show: false,
     titleBarStyle: 'hidden',

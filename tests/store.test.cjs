@@ -183,3 +183,13 @@ test('atomic JSON writer rejects a junctioned parent directory', { skip: process
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the window never opens larger than the work area of its screen', () => {
+  const { fitBoundsToWorkArea } = require('../electron/store');
+  const scaled = { x: 0, y: 0, width: 1280, height: 672 };
+  const wide = { x: 1280, y: 0, width: 1920, height: 1040 };
+  assert.deepEqual(fitBoundsToWorkArea({ width: 900, height: 760 }, [scaled, wide]), { width: 900, height: 672 });
+  assert.deepEqual(fitBoundsToWorkArea({ x: 100, y: -20, width: 900, height: 760 }, [scaled, wide]), { x: 100, y: 0, width: 900, height: 672 });
+  assert.deepEqual(fitBoundsToWorkArea({ x: 1500, y: 50, width: 900, height: 760 }, [scaled, wide]), { x: 1500, y: 50, width: 900, height: 760 });
+  assert.deepEqual(fitBoundsToWorkArea({ width: 900, height: 760 }, []), { width: 900, height: 760 });
+});

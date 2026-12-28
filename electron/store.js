@@ -96,6 +96,22 @@ function sanitizeWindowBounds(raw, displays = null) {
   return bounds;
 }
 
+// 화면 배율이 크면 작업 영역이 창보다 작을 수 있다. 창이 가장 많이 걸친 화면(위치가 없으면 첫 화면)에 맞춰 줄인다.
+function fitBoundsToWorkArea(bounds, areas) {
+  const usable = (Array.isArray(areas) ? areas : []).filter((a) => a && a.width > 0 && a.height > 0);
+  if (!bounds || !usable.length) return bounds;
+  const placed = Number.isFinite(bounds.x) && Number.isFinite(bounds.y);
+  const overlap = (a) => Math.max(0, Math.min(bounds.x + bounds.width, a.x + a.width) - Math.max(bounds.x, a.x))
+    * Math.max(0, Math.min(bounds.y + bounds.height, a.y + a.height) - Math.max(bounds.y, a.y));
+  const area = placed ? usable.reduce((best, a) => (overlap(a) > overlap(best) ? a : best)) : usable[0];
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
+  const fitted = { ...bounds, width, height };
+  if (placed && width < bounds.width) fitted.x = area.x;
+  if (placed && height < bounds.height) fitted.y = area.y;
+  return fitted;
+}
+
 function isBoundsVisible(bounds, displays) {
   if (!bounds || !Array.isArray(displays) || !displays.length) return false;
   const left = bounds.x;
@@ -285,6 +301,7 @@ module.exports = {
   writeJsonFileAtomic,
   cleanString,
   sanitizeWindowBounds,
+  fitBoundsToWorkArea,
   isBoundsVisible,
   sanitizeSettings,
   sanitizeProbeInfo,

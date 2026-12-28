@@ -768,6 +768,17 @@ test('a new file runs without the old failed ones, and the remaining count match
   assert.equal(ran[2], 'G:\\media\\old.mp4');
 });
 
+test('a finished update is announced on the first screen, not inside the closed settings', async () => {
+  const { document, ssak } = finishedSetup({ transcode: async () => ({ ok: true }) });
+  let notify = null;
+  ssak.onUpdateOutcome = (fn) => { notify = fn; };
+  await boot(document, ssak);
+  document.querySelector('#summaryBanner').hidden = true;
+  notify({ kind: 'done', version: '1.0.7' });
+  assert.equal(document.querySelector('#summaryBanner').hidden, false);
+  assert.match(document.querySelector('#summaryText').textContent, /업데이트했어요. 지금 v1\.0\.7/);
+});
+
 test('after a cancel the hint points at the enabled start button for retrying', async () => {
   let calls = 0;
   const { document, ssak } = finishedSetup({

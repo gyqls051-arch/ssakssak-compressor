@@ -1680,7 +1680,8 @@ if (typeof ssak.onUpdateOutcome === 'function') {
   ssak.onUpdateOutcome((outcome) => {
     if (!outcome) return;
     if (outcome.kind === 'done') {
-      showUpdateStatus(`업데이트했어요. 지금 v${outcome.version} 이에요.`, 'ok');
+      // 설정 창은 닫혀 있으므로 첫 화면 알림으로 보여 준다.
+      showSummary(`업데이트했어요. 지금 v${outcome.version} 이에요.`, 'ok');
     } else if (outcome.kind === 'unfinished') {
       setUpdateMode(outcome.canReinstall ? 'reinstall' : 'page');
       updateTitle.textContent = '지난 업데이트를 마치지 못했어요';

@@ -744,6 +744,30 @@ test('progress bar position and percentage text use the same value without a CSS
   assert.match(html, /\.bar\.indeterminate i/);
 });
 
+test('a new file runs without the old failed ones, and the remaining count matches what runs', async () => {
+  const ran = [];
+  const { document, ssak } = finishedSetup({
+    transcode: async ({ input }) => {
+      ran.push(input);
+      return { ok: true, output: `${input}_압축.mp4`, outSize: 500, inputSize: 1000 };
+    },
+  });
+  const base = await ssak.presets();
+  ssak.presets = async () => ({ ...base, persistedJobs: [
+    { path: 'G:\\media\\old.mp4', state: '실패' },
+    { path: 'G:\\media\\stopped.mp4', state: '취소' },
+    { path: 'G:\\media\\new.mp4', state: '대기' },
+  ] });
+  const api = await boot(document, ssak);
+  const hint = document.querySelector('#actionHint');
+  assert.match(hint.textContent, /남은 영상 2개/);
+  await api.runBatch();
+  assert.deepEqual(ran, ['G:\\media\\stopped.mp4', 'G:\\media\\new.mp4']);
+  assert.match(hint.textContent, /누르면 1개를 다시 압축해요/);
+  await api.runBatch();
+  assert.equal(ran[2], 'G:\\media\\old.mp4');
+});
+
 test('after a cancel the hint points at the enabled start button for retrying', async () => {
   let calls = 0;
   const { document, ssak } = finishedSetup({

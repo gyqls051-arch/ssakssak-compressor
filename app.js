@@ -83,6 +83,7 @@ let lastPersistNotice = { key: '', at: 0 };
 let pendingPersistNotice = '';
 
 const TERMINAL_STATES = new Set(['완료', '용량 초과', '원본보다 큼']);
+const WAITING_STATES = new Set(['대기', '진행', '재시도']);
 
 function serializeQueue() {
   const now = Date.now();
@@ -531,6 +532,13 @@ function isMissingSource(q) {
   return q.state === '실패' && q.errorInfo?.code === 'MISSING_INPUT';
 }
 
+// ‘압축 시작’이 실제로 돌릴 영상. 새로 넣은 영상이 남아 있으면 전에 실패한 영상은 빼고, 없을 때만 다시 돌린다.
+function batchTargets() {
+  const pending = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
+  const hasWaiting = pending.some((q) => WAITING_STATES.has(q.state));
+  return hasWaiting ? pending.filter((q) => q.state !== '실패') : pending;
+}
+
 function renderStatus() {
   const total = queue.length;
   listHead.hidden = !total;
@@ -560,9 +568,9 @@ function renderStatus() {
   } else if (count.done === total) {
     setText(actionHint, '모두 끝났어요. 영상을 더 넣거나 카드에서 다시 압축할 수 있어요');
   } else {
-    const waiting = queue.filter((q) => q.state === '대기' || q.state === '진행' || q.state === '재시도').length;
-    const retryable = queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q) && !['대기', '진행', '재시도'].includes(q.state)).length;
-    if (waiting > 0) setText(actionHint, `${name} · 남은 영상 ${waiting}개`);
+    const targets = batchTargets();
+    const retryable = targets.length;
+    if (targets.some((q) => WAITING_STATES.has(q.state))) setText(actionHint, `${name} · 남은 영상 ${targets.length}개`);
     else if (retryable > 0 && count.missing > 0) setText(actionHint, `${name} · ‘압축 시작’으로 ${retryable}개 다시 압축하거나, 원본을 찾을 수 없는 영상은 파일을 바꿔 주세요`);
     else if (retryable > 0) setText(actionHint, `${name} · ‘압축 시작’을 누르면 ${retryable}개를 다시 압축해요`);
     else if (count.missing > 0) setText(actionHint, '원본을 찾을 수 없는 영상은 파일을 바꾸거나 목록에서 지워 주세요');
@@ -1196,7 +1204,7 @@ function followCard(q, block) {
 
 async function runBatch(targets) {
   if (running) return;
-  const listToRun = targets || queue.filter((q) => !TERMINAL_STATES.has(q.state) && !isMissingSource(q));
+  const listToRun = targets || batchTargets();
   if (!listToRun.length) return;
 
   running = true;

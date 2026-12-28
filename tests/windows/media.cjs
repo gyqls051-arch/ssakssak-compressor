@@ -72,16 +72,17 @@ function createMedia(binDir) {
   function lookAlike(src, out, duration, display) {
     const w = display.width >= display.height ? 320 : 180;
     const h = Math.max(2, Math.round((w * display.height) / display.width));
-    let worst = { like: 1, psnr: 99 };
+    const frame = 1 / (probe(out).video.fps || 30);
+    let worst = { like: 1, psnr: 99, off: 0 };
     for (const part of [0.1, 0.5, 0.9]) {
       const at = Math.max(0, duration * part);
       const shown = picture(src, at, w, h);
-      // 프레임 수가 바뀌면 같은 시각의 장면이 한 칸 어긋날 수 있어 앞뒤 한 칸(1/30초)도 본다.
-      const got = [0, -1 / 30, 1 / 30].map((shift) => comparePictures(shown, picture(out, Math.max(0, at + shift), w, h)))
-        .reduce((a, b) => (b.psnr > a.psnr ? b : a));
-      if (got.like < worst.like) worst = got;
+      // 같은 시각의 장면이 한 칸 어긋날 수 있어 앞뒤 한 칸도 본다. 어긋난 칸 수는 off 로 남긴다.
+      const got = [0, -1, 1].map((off) => ({ off, ...comparePictures(shown, picture(out, Math.max(0, at + off * frame), w, h)) }))
+        .reduce((a, b) => (b.psnr > a.psnr + 0.5 ? b : a));
+      if (got.psnr < worst.psnr) worst = got;
     }
-    return { like: Number(worst.like.toFixed(3)), psnr: Number(worst.psnr.toFixed(1)) };
+    return { like: Number(worst.like.toFixed(3)), psnr: Number(worst.psnr.toFixed(1)), off: worst.off };
   }
 
   // 440Hz 시험음이 얼마나 남았는지(0~1)와 소리 길이.

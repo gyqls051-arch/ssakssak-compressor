@@ -409,6 +409,19 @@ function encRateArgs(enc, kbps) {
 
 // ---------- presets ----------
 
+// 원본보다 프레임을 늘리지 않는다. 프레임 간격이 들쭉날쭉한 영상은 둘 중 큰 값으로 봐서 움직임을 잃지 않게 한다.
+function sourceFrameRate(info) {
+  const video = info?.streams?.find((s) => s?.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+  let best = null;
+  for (const text of [video?.avg_frame_rate, video?.r_frame_rate]) {
+    const m = /^(\d+)\/(\d+)$/.exec(String(text || ''));
+    const value = m ? Number(m[1]) / Number(m[2]) : 0;
+    if (!Number.isFinite(value) || value <= 0) return null;
+    if (!best || value > best.value) best = { value, text };
+  }
+  return best;
+}
+
 function buildTargetSizeArgs({
   input,
   output,
@@ -420,6 +433,7 @@ function buildTargetSizeArgs({
   enc,
   preset,
   override,
+  inputFrameRate,
 }) {
   const fit = assessTargetFit({
     presetKey: preset.key,
@@ -432,7 +446,9 @@ function buildTargetSizeArgs({
   const videoKbps = override?.videoKbps ?? fit.videoKbps;
   const audioKbps = override?.audioKbps ?? fit.audioKbps;
   const maxWidth = override?.maxWidth ?? fit.maxWidth ?? preset.maxWidth;
-  const fps = override?.fps ?? fit.fps ?? 30;
+  const wantedFps = override?.fps ?? fit.fps ?? 30;
+  const keepSource = inputFrameRate?.value >= FPS_LADDER.at(-1) && inputFrameRate.value < wantedFps;
+  const fps = keepSource ? inputFrameRate.text : wantedFps;
   return [
     '-i', input,
     '-c:v', enc, ...encRateArgs(enc, videoKbps),
@@ -859,6 +875,7 @@ class TranscodeJob {
         inputAudioBitrate: this._inputAudioBitrate,
         enc,
         override,
+        inputFrameRate: sourceFrameRate(this.inputInfo),
       }),
     ];
     this.stderrTail = [];
@@ -1241,6 +1258,7 @@ module.exports = {
   assessTargetFit,
   computeRetryParams,
   computeTranscodeTimeoutMs,
+  sourceFrameRate,
   encRateArgs,
   encQualityArgs,
   mfQualityFromCrf,

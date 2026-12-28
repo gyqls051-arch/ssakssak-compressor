@@ -1164,3 +1164,22 @@ test('ffmpeg permission failures are tagged with the failing side (input vs outp
     }
   }
 });
+
+test('a source slower than the target keeps its own frame rate instead of being raised', () => {
+  const { sourceFrameRate } = require('../electron/transcode');
+  const info = (avg, r) => ({ streams: [{ codec_type: 'video', avg_frame_rate: avg, r_frame_rate: r }] });
+  const filterFor = (source, override) => {
+    const args = PRESET_MAP['discord-25mb'].buildArgs({
+      input: 'a.mp4', output: 'b.mp4', duration: 30, enc: 'libopenh264', override, inputFrameRate: sourceFrameRate(source),
+    });
+    return args[args.indexOf('-vf') + 1].split(',')[0];
+  };
+  assert.equal(filterFor(info('24000/1001', '24000/1001')), 'fps=24000/1001');
+  assert.equal(filterFor(info('24/1', '24/1'), { fps: 15 }), 'fps=15');
+  assert.equal(filterFor(info('60/1', '60/1')), 'fps=30');
+  // 가변 프레임, 값이 없는 영상, 아주 느린 영상은 전처럼 30
+  assert.equal(filterFor(info('12/1', '90000/1')), 'fps=30');
+  assert.equal(filterFor(info('0/0', '0/0')), 'fps=30');
+  assert.equal(filterFor(info('1/1', '1/1')), 'fps=30');
+  assert.equal(filterFor(null), 'fps=30');
+});

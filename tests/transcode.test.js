@@ -1380,3 +1380,9 @@ test('half bitrate preset asks for half of the source, light sources included', 
   // 보통 영상은 전과 같다.
   assert.deepEqual(planned(4000), { video: 1904, audio: 96 });
 });
+
+test('encoder check uses a picture large enough for NVIDIA cards', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'electron', 'transcode.js'), 'utf8');
+  const [, width, height] = /testsrc=duration=0\.1:size=(\d+)x(\d+)/.exec(source);
+  assert.ok(Number(width) >= 256 && Number(height) >= 144, `${width}x${height}`);
+});

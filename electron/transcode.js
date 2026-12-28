@@ -364,9 +364,10 @@ const ENCODER_PRIORITY = [
 
 let _encoderCache = null;
 
+// 요즘 NVIDIA 카드의 H.264 인코더는 가로 145픽셀보다 작은 화면을 거절한다. 시험 화면이 작으면 멀쩡한 카드를 못 쓰는 것으로 본다.
 function tryEncoder(ffmpegBin, enc) {
   return new Promise((resolve) => {
-    const args = ['-hide_banner', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=128x128:rate=1',
+    const args = ['-hide_banner', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=320x240:rate=1',
       '-c:v', enc, '-f', 'null', '-'];
     const proc = spawn(ffmpegBin, args, { windowsHide: true });
     let settled = false;

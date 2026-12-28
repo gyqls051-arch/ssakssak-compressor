@@ -52,6 +52,9 @@ function scaleFilter(maxDim) {
   return `scale='if(gte(iw,ih),max(2,trunc(min(${maxDim},iw)/2)*2),-2)':'if(gte(iw,ih),-2,max(2,trunc(min(${maxDim},ih)/2)*2))':flags=lanczos`;
 }
 
+// 화면 크기는 그대로 두되, H.264 인코더가 받지 않는 홀수 가로·세로만 1픽셀 줄인다.
+const EVEN_SIZE_FILTER = "scale='max(2,trunc(iw/2)*2)':'max(2,trunc(ih/2)*2)':flags=lanczos";
+
 // 목표 용량 프리셋에서 길이에 맞춰 해상도·프레임 수를 낮추는 사다리 (긴 변 기준, 짝수)
 const RESOLUTION_LADDER = [1920, 1280, 854, 640, 480, 426, 320, 240];
 const FPS_LADDER = [30, 24, 15, 12, 10];
@@ -563,6 +566,7 @@ const PRESET_MAP = {
       return [
         '-i', input,
         '-c:v', enc, ...encRateArgs(enc, targetKbps),
+        '-vf', EVEN_SIZE_FILTER,
         '-c:a', 'aac', '-b:a', '96k',
         ...COMMON_OUT(output),
       ];

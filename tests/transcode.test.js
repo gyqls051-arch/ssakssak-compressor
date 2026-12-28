@@ -1183,3 +1183,14 @@ test('a source slower than the target keeps its own frame rate instead of being 
   assert.equal(filterFor(info('1/1', '1/1')), 'fps=30');
   assert.equal(filterFor(null), 'fps=30');
 });
+
+test('half bitrate preset rounds odd picture sizes down to even ones the H.264 encoders accept', () => {
+  const args = PRESET_MAP['bitrate-half'].buildArgs({ input: 'a.webm', output: 'b.mp4', inputBitrate: 1000000, enc: 'libopenh264' });
+  assert.ok(args.includes('-vf'), 'picture size must be adjusted');
+  const [, width, height] = /^scale='([^']+)':'([^']+)'/.exec(args[args.indexOf('-vf') + 1]);
+  const evaluate = (expr, iw, ih) => Function('iw', 'ih', 'max', 'trunc', `return ${expr}`)(iw, ih, Math.max, Math.trunc);
+  for (const [iw, ih, w, h] of [[321, 241, 320, 240], [1920, 1080, 1920, 1080], [1, 7, 2, 6]]) {
+    assert.equal(evaluate(width, iw, ih), w);
+    assert.equal(evaluate(height, iw, ih), h);
+  }
+});

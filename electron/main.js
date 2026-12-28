@@ -9,6 +9,7 @@ const {
   listPresets,
   detectEncoders,
   assessTargetFit,
+  outputBaseName,
 } = require('./transcode');
 const { runFfprobe } = require('./ffprobe');
 const { TranscodeManager, extractProbeMetrics } = require('./job-manager');
@@ -238,7 +239,7 @@ function isPlausibleOutputForInput(inputPath, outputPath) {
   if (inputPath.includes('\0') || outputPath.includes('\0')) return false;
   const ext = path.extname(outputPath).toLowerCase();
   if (ext !== '.mp4' && ext !== '.mp3') return false;
-  const inputBase = path.basename(inputPath).replace(/\.[^.]+$/, '');
+  const inputBase = outputBaseName(inputPath);
   if (!inputBase) return false;
   const outputBase = path.basename(outputPath, ext);
   const expected = `${inputBase}_압축`;

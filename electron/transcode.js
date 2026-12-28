@@ -162,6 +162,14 @@ function terminateProcess(proc, platform = process.platform) {
   }
 }
 
+// 파일 이름은 255자까지다. '_압축_1000.mp4' 가 붙을 자리를 남기지 않으면 압축을 다 하고도 저장하지 못한다.
+const MAX_OUTPUT_BASE_LENGTH = 240;
+function outputBaseName(inputPath) {
+  const base = path.basename(inputPath).replace(/\.[^.]+$/, '');
+  if (base.length <= MAX_OUTPUT_BASE_LENGTH) return base;
+  return base.slice(0, MAX_OUTPUT_BASE_LENGTH).replace(/[\ud800-\udbff]$/, '');
+}
+
 function outputCandidatePath({ dir, baseName, ext, index = 1 }) {
   const suffix = index === 1 ? '_압축' : `_압축_${index}`;
   return path.join(dir, `${baseName}${suffix}${ext}`);
@@ -1312,6 +1320,7 @@ module.exports = {
   encQualityArgs,
   mfQualityFromCrf,
   scaleFilter,
+  outputBaseName,
   reserveOutputPath,
   commitOutputWithoutOverwrite,
   assessOutputIntegrity,

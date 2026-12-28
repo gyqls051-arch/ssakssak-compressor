@@ -294,6 +294,15 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     assert.deepEqual(await handlers.get('reveal-input')(trustedEvent(), registered[0]), { ok: true });
     assert.equal(shellCalls.length, 2);
 
+    // 이름이 길어 줄여서 저장한 결과도 앱을 다시 켠 뒤 폴더에서 열 수 있다.
+    const longInput = path.join(mediaDir, `${'a'.repeat(249)}.mp4`);
+    fs.writeFileSync(longInput, Buffer.alloc(4096));
+    const longResult = await handlers.get('transcode')(trustedEvent(), { input: longInput, presetKey: 'web-720p' });
+    assert.equal(longResult.ok, true, longResult.message);
+    loadMain();
+    await settleMain();
+    assert.deepEqual(await handlers.get('reveal')(trustedEvent(), longResult.output), { ok: true });
+
     const craftedInput = path.join(mediaDir, 'crafted.mp4');
     const craftedOutput = path.join(mediaDir, 'crafted_압축.mp4');
     fs.writeFileSync(craftedInput, Buffer.alloc(128));

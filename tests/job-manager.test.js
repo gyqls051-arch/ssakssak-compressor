@@ -9,7 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const { TranscodeManager } = require('../electron/job-manager');
-const { TranscodeJob } = require('../electron/transcode');
+const { TranscodeJob, outputBaseName } = require('../electron/transcode');
 
 const ROOT = path.resolve(__dirname, '..');
 const REAL_FFMPEG = path.join(ROOT, 'resources', 'bin', 'ffmpeg.exe');
@@ -378,4 +378,39 @@ test('M5: failing file named "출장취소.mp4" returns structured failure (canc
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a very long file name still leaves room for the result name', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-long-'));
+  try {
+    const input = path.join(dir, `${'a'.repeat(249)}.mp4`);
+    fs.writeFileSync(input, Buffer.alloc(1024));
+    const manager = new TranscodeManager({
+      getBinaries: () => ({ ffmpegBin: 'fake-ffmpeg', ffprobeBin: 'fake-ffprobe' }),
+      getEncoders: async () => ['libopenh264'],
+      runFfprobeImpl: async () => ({ format: { duration: '1.0' }, streams: [] }),
+      TranscodeJobClass: class FakeJob {
+        constructor({ output }) { this.output = output; }
+        async run() {
+          fs.writeFileSync(this.output, 'result', { flag: 'wx' });
+          return { ok: true, output: this.output };
+        }
+      },
+    });
+    const names = [];
+    for (let i = 0; i < 2; i++) {
+      const result = await manager.transcode({ input, presetKey: 'web-720p' });
+      assert.equal(result.ok, true, result.message);
+      names.push(path.basename(result.output));
+    }
+    assert.deepEqual(names, [`${'a'.repeat(240)}_압축.mp4`, `${'a'.repeat(240)}_압축_2.mp4`]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('result names keep ordinary names whole and never cut an emoji in half', () => {
+  assert.equal(outputBaseName(path.join('videos', '여행 1.2 최종.mov')), '여행 1.2 최종');
+  assert.equal(outputBaseName(`${'가'.repeat(240)}.mp4`), '가'.repeat(240));
+  assert.equal(outputBaseName(`${'가'.repeat(239)}😀😀.mp4`), '가'.repeat(239));
 });

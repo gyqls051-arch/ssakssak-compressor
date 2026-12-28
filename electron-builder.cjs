@@ -57,6 +57,8 @@ module.exports = {
     oneClick: false,
     perMachine: false,
     allowElevation: false,
+    // 현재 사용자용 설치라 쓰지 않는다. 포장 목록 뒤에 들어가 제거할 때 resources\elevate.exe 로 남던 파일이다.
+    packElevateHelper: false,
     allowToChangeInstallationDirectory: false,
     artifactName: 'SsakSsak-Compressor-Setup.${ext}',
     installerIcon: 'resources/brand/app.ico',

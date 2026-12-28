@@ -17,7 +17,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-enc-'));
 (async () => {
   let bad = 0;
   const clips = {};
-  for (const [key, ext] of [['fhd', 'mp4'], ['uhd', 'mp4'], ['hdr', 'mkv'], ['odd', 'webm']]) {
+  for (const [key, ext] of [['fhd', 'mp4'], ['uhd', 'mp4'], ['hdr', 'mkv'], ['odd', 'webm'], ['light', 'mp4']]) {
     clips[key] = path.join(dir, `${key}.${ext}`);
     media.recipes[key](clips[key]);
   }

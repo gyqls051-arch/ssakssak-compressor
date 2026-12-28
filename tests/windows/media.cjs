@@ -132,6 +132,7 @@ function createMedia(binDir) {
     vfr: (f) => make(...picSrc('1280x720', 30, 15), ...snd(15),
       '-vf', `${grain},select='if(lt(t,5),1,if(lt(t,10),not(mod(n,3)),not(mod(n,7))))'`, '-fps_mode', 'vfr', ...h264('4M'), ...aac('128k'), f),
     uhd: (f) => make(...picSrc('3840x2160', 30, 4), ...snd(4), '-vf', grain, ...h264('30M'), ...aac('192k'), f),
+    light: (f) => make(...picSrc('854x480', 10, 60), ...snd(60), ...h264('220k'), ...aac('64k'), f),
     // 25분, 화면 녹화처럼 가벼운 영상. 1분을 만들어 이어 붙인다.
     lecture: (f) => {
       const part = `${f}.part.mp4`;

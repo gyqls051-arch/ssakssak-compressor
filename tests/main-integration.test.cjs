@@ -303,6 +303,25 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     await settleMain();
     assert.deepEqual(await handlers.get('reveal')(trustedEvent(), longResult.output), { ok: true });
 
+    // 이름을 줄이지 않던 예전 버전이 남긴 기록과 결과도 그대로 알아본다.
+    const provenanceFile = path.join(userData, 'compressor-path-provenance.json');
+    const provenance = JSON.parse(fs.readFileSync(provenanceFile, 'utf8'));
+    const oldResults = [];
+    for (const [length, suffix] of [[241, '_압축_2'], [244, '_압축']]) {
+      const input = path.join(mediaDir, `${'b'.repeat(length)}.mp4`);
+      const output = path.join(mediaDir, `${'b'.repeat(length)}${suffix}.mp4`);
+      for (const file of [input, output]) fs.writeFileSync(file, Buffer.alloc(1024));
+      provenance.inputs.push(input);
+      provenance.outputs.push({ input, output });
+      oldResults.push(output);
+    }
+    fs.writeFileSync(provenanceFile, JSON.stringify(provenance));
+    loadMain();
+    await settleMain();
+    for (const output of oldResults) {
+      assert.deepEqual(await handlers.get('reveal')(trustedEvent(), output), { ok: true });
+    }
+
     const craftedInput = path.join(mediaDir, 'crafted.mp4');
     const craftedOutput = path.join(mediaDir, 'crafted_압축.mp4');
     fs.writeFileSync(craftedInput, Buffer.alloc(128));

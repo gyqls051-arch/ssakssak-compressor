@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, session, screen, nativeTheme, clipboard, powerSaveBlocker, Notification } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -110,6 +110,8 @@ Menu.setApplicationMenu(null);
 let win = null;
 let allowedAppUrl = '';
 let batchRunning = false;
+let batchCancelled = false;
+let doneNotice = null; // 알림을 누를 때까지 지워지지 않게 붙잡아 둔다
 let forceClosing = false;
 let closeDialogOpen = false;
 let quitCleanupDone = false;
@@ -751,6 +753,25 @@ handleTrusted('assess-fit', (_e, args) => {
   });
 });
 
+// 진행률을 모르면 작업표시줄에 움직이는 막대만 보여 준다. null 이 아닌 0~1 만 비율로 쓴다.
+function showTaskbarProgress(ratio) {
+  if (!win || win.isDestroyed()) return;
+  win.setProgressBar(Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 2);
+}
+
+// 다른 일을 하는 동안 끝났을 때만 알린다. 창을 보고 있으면 화면의 안내로 충분하다.
+function notifyBatchDone() {
+  if (!win || win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return;
+  doneNotice = new Notification({ title: '압축을 마쳤어요', body: '싹싹압축기에서 결과를 확인해 주세요.' });
+  doneNotice.on('click', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+  doneNotice.show();
+}
+
 handleTrusted('transcode', async (e, payload) => {
   // 설치 프로그램을 띄운 뒤 앱이 닫히기까지의 짧은 틈에 압축을 시작하면 끊기므로 시작하지 않는다
   if (updateFlow.handedOff) {
@@ -763,6 +784,7 @@ handleTrusted('transcode', async (e, payload) => {
     result = await jobManager.transcode(payload, {
       onProgress: (p) => {
         if (!e.sender.isDestroyed()) e.sender.send('progress', p);
+        showTaskbarProgress(p?.ratio);
       },
     });
   } finally {
@@ -775,6 +797,7 @@ handleTrusted('transcode', async (e, payload) => {
 });
 
 handleTrusted('cancel', () => {
+  batchCancelled = true;
   const cancelledJob = jobManager.cancel();
   let cancelledProbes = 0;
   for (const controller of activeProbeControllers) {
@@ -787,7 +810,14 @@ handleTrusted('cancel', () => {
 });
 
 handleTrusted('set-batch-running', (_e, active) => {
+  const finished = batchRunning && !active;
   batchRunning = Boolean(active);
+  if (batchRunning) {
+    batchCancelled = false;
+    return;
+  }
+  if (win && !win.isDestroyed()) win.setProgressBar(-1);
+  if (finished && !batchCancelled && !forceClosing) notifyBatchDone();
 });
 
 function saveJobs(items) {

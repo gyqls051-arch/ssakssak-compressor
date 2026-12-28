@@ -105,6 +105,8 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     getNormalBounds() { return { x: 0, y: 0, width: 800, height: 700 }; }
     on() {}
     close() { this.destroyed = true; }
+    setProgressBar(value) { (shellState.bars ||= []).push(value); }
+    isFocused() { return shellState.focused === true; }
     loadURL(url) { this.webContents.loadURL(url); }
   }
 
@@ -142,6 +144,12 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     },
     screen: {
       getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+    },
+    Notification: class {
+      static isSupported() { return true; }
+      constructor(options) { this.options = options; }
+      on() {}
+      show() { (shellState.notices ||= []).push(this.options.title); }
     },
     powerSaveBlocker: {
       start(type) { shellState.blockers = [...(shellState.blockers || []), type]; return shellState.blockers.length; },
@@ -216,6 +224,21 @@ test('main process cancels renderer analysis probes and trusts only proven user/
     });
     assert.deepEqual(shellState.blockers, ['prevent-app-suspension']);
     assert.deepEqual(shellState.stopped, [1]);
+    assert.ok(shellState.bars.some((value) => value > 0 && value <= 1));
+    const setBatch = (active) => handlers.get('set-batch-running')(trustedEvent(), active);
+    await setBatch(true);
+    await setBatch(false);
+    assert.equal(shellState.bars.at(-1), -1);
+    assert.deepEqual(shellState.notices, ['압축을 마쳤어요']);
+    // 보고 있거나 직접 중단했을 때는 알리지 않는다.
+    shellState.focused = true;
+    await setBatch(true);
+    await setBatch(false);
+    shellState.focused = false;
+    await setBatch(true);
+    await handlers.get('cancel')(trustedEvent());
+    await setBatch(false);
+    assert.equal(shellState.notices.length, 1);
     assert.equal(transcodeResult.ok, true);
     assert.equal(path.basename(transcodeResult.output), 'movie_압축.mp4');
 

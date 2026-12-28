@@ -100,6 +100,74 @@ test('포장 목록과 설치 보호: 해시가 맞는 포장 파일만 지우�
   assert.ok(fs.existsSync(path.join(installed, 'resources')));
 });
 
+test('설치 전 확인: 제거 뒤 남은 resources/elevate.exe 만 있는 폴더는 지나가고 다른 파일·폴더·링크가 있으면 멈춘다', { skip: process.platform !== 'win32' && 'Windows 전용' }, (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-comp-leftover-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const guardScript = path.join(root, 'build', 'safe-installed-files.ps1');
+  const runGuard = (mode, guardRoot, manifestPath) => spawnSync(powershell, [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', guardScript, '-Mode', mode, ...(manifestPath ? ['-Manifest', manifestPath] : []),
+  ], {
+    env: { ...process.env, SSAK_INSTALL_GUARD_ROOT: guardRoot, SSAK_INSTALL_GUARD_BACKUP_ROOT: path.join(work, 'backup') },
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  const outside = path.join(work, 'outside');
+  put(outside, 'elevate.exe', 'outside data');
+  let index = 0;
+  const folder = (build) => {
+    index += 1;
+    const dir = path.join(work, `case-${index}`);
+    fs.mkdirSync(dir);
+    build(dir);
+    return dir;
+  };
+
+  const allowed = {
+    '없는 폴더': path.join(work, 'missing'),
+    '빈 폴더': folder(() => {}),
+    '빈 resources': folder((dir) => fs.mkdirSync(path.join(dir, 'resources'))),
+    'resources/elevate.exe': folder((dir) => put(dir, 'resources/elevate.exe', 'helper')),
+    '대소문자가 다른 이름': folder((dir) => put(dir, 'Resources/Elevate.EXE', 'helper')),
+  };
+  for (const [name, dir] of Object.entries(allowed)) {
+    const result = runGuard('CheckInstall', dir);
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+  }
+  assert.equal(fs.readFileSync(path.join(allowed['resources/elevate.exe'], 'resources', 'elevate.exe'), 'utf8'), 'helper', '남은 파일은 지우거나 바꾸지 않는다');
+
+  const refused = {
+    '루트의 사용자 파일': folder((dir) => { put(dir, 'resources/elevate.exe', 'helper'); put(dir, 'memo.txt', 'user'); }),
+    '루트의 빈 사용자 폴더': folder((dir) => { put(dir, 'resources/elevate.exe', 'helper'); fs.mkdirSync(path.join(dir, 'photos')); }),
+    'resources 안의 사용자 파일': folder((dir) => { put(dir, 'resources/elevate.exe', 'helper'); put(dir, 'resources/memo.txt', 'user'); }),
+    'resources 안의 빈 폴더': folder((dir) => { put(dir, 'resources/elevate.exe', 'helper'); fs.mkdirSync(path.join(dir, 'resources', 'bin')); }),
+    'resources 안의 다른 파일 하나': folder((dir) => put(dir, 'resources/memo.txt', 'user')),
+    '루트의 elevate.exe': folder((dir) => put(dir, 'elevate.exe', 'user')),
+    '파일인 resources': folder((dir) => put(dir, 'resources', 'user')),
+    '폴더인 elevate.exe': folder((dir) => fs.mkdirSync(path.join(dir, 'resources', 'elevate.exe'), { recursive: true })),
+    '비슷한 이름': folder((dir) => put(dir, 'resources/elevate.exe.bak', 'user')),
+    '정션인 resources': folder((dir) => fs.symlinkSync(outside, path.join(dir, 'resources'), 'junction')),
+    '정션인 elevate.exe': folder((dir) => { fs.mkdirSync(path.join(dir, 'resources')); fs.symlinkSync(outside, path.join(dir, 'resources', 'elevate.exe'), 'junction'); }),
+  };
+  for (const [name, dir] of Object.entries(refused)) assert.equal(runGuard('CheckInstall', dir).status, 1, name);
+  assert.equal(fs.readFileSync(path.join(outside, 'elevate.exe'), 'utf8'), 'outside data');
+
+  // 제거 → 재설치 확인 → 설치 → 다시 제거를 이어도 막히지 않는다.
+  const installed = path.join(work, 'installed');
+  const manifest = path.join(work, 'owned.json');
+  const packaged = { 'app.exe': 'fake exe', 'resources/app.asar': 'asar bytes' };
+  fs.writeFileSync(manifest, JSON.stringify(Object.entries(packaged).map(([rel, content]) => ({ path: rel, sha256: sha256(content) }))));
+  put(installed, 'resources/elevate.exe', 'helper');
+  for (let round = 0; round < 2; round += 1) {
+    for (const [rel, content] of Object.entries(packaged)) put(installed, rel, content);
+    assert.equal(runGuard('CheckInstall', installed).status, 1, '앱이 있는 폴더는 막는다');
+    assert.equal(runGuard('RemoveOwned', installed, manifest).status, 0);
+    assert.deepEqual(fs.readdirSync(installed, { recursive: true }).sort(), ['resources', path.join('resources', 'elevate.exe')]);
+    assert.equal(runGuard('CheckInstall', installed).status, 0);
+  }
+});
+
 test('설치 스크립트: 포장 목록 제거와 해시 확인 자기 제거기 삭제를 쓴다', () => {
   const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8');
   const guard = fs.readFileSync(path.join(root, 'build', 'safe-install-guard.nsh'), 'utf8');
@@ -116,4 +184,9 @@ test('설치 스크립트: 포장 목록 제거와 해시 확인 자기 제거�
   assert.match(guard, /!macro customRemoveFiles[\s\S]*!insertmacro SSAK_DELETE_OWN_UNINSTALLER/);
   assert.match(hooks, /files\.push\(\{ path: 'uninstallerIcon\.ico', sha256: await digestFile\(INSTALLER_ICON\) \}\)/);
   assert.match(hooks, /process\.env\.SSAK_NSIS_OWNED_FILES = filename/);
+  const { nsis } = require('../electron-builder.cjs');
+  assert.equal(nsis.perMachine, false);
+  assert.equal(nsis.packElevateHelper, false, '포장 목록에 없는 resources/elevate.exe 를 넣지 않는다');
+  const guardPs = fs.readFileSync(path.join(root, 'build', 'safe-installed-files.ps1'), 'utf8');
+  assert.match(guardPs, /if \(\$exists -and -not \(Test-EmptyOrKnownLeftover \$root\)\) \{\s+throw 'The installation directory is not empty\.'/);
 });

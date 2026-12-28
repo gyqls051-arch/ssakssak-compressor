@@ -88,6 +88,25 @@ function Assert-NoReparseInTree([string] $Root) {
     }
 }
 
+function Test-EmptyOrKnownLeftover([string] $Root) {
+    # 옛 버전의 제거기는 포장 목록에 없던 resources\elevate.exe 를 지우지 못하고 남긴다. 폴더 전체에 이것뿐일 때만
+    # 빈 폴더로 본다. 출처를 확인할 수 없으므로 지우지 않는다. 다른 항목·링크가 하나라도 있으면 설치를 멈춘다.
+    $ordinal = [System.StringComparison]::OrdinalIgnoreCase
+    $entries = @([System.IO.Directory]::GetFileSystemEntries($Root))
+    if ($entries.Count -eq 0) { return $true }
+    if ($entries.Count -ne 1 -or -not [string]::Equals([System.IO.Path]::GetFileName($entries[0]), 'resources', $ordinal)) { return $false }
+    $attrs = [System.IO.File]::GetAttributes($entries[0])
+    if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -or
+        -not ($attrs -band [System.IO.FileAttributes]::Directory)) { return $false }
+    $entries = @([System.IO.Directory]::GetFileSystemEntries($entries[0]))
+    if ($entries.Count -eq 0) { return $true }
+    if ($entries.Count -ne 1 -or -not [string]::Equals([System.IO.Path]::GetFileName($entries[0]), 'elevate.exe', $ordinal)) { return $false }
+    $attrs = [System.IO.File]::GetAttributes($entries[0])
+    if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -or
+        ($attrs -band [System.IO.FileAttributes]::Directory)) { return $false }
+    return $true
+}
+
 function Get-ValidatedRelative([string] $Relative) {
     if ($Relative -isnot [string] -or $Relative -match '[\\:\*\?<>|"\x00-\x1f]' -or
         ($Relative -split '/' | Where-Object { -not $_ -or $_ -match '^\.{1,2}$|[. ]$' })) {
@@ -558,7 +577,7 @@ try {
                 exit 2
             }
         }
-        if ($exists -and (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1)) {
+        if ($exists -and -not (Test-EmptyOrKnownLeftover $root)) {
             throw 'The installation directory is not empty.'
         }
         exit 0

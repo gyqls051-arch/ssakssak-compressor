@@ -252,10 +252,10 @@ async function drivesGroup() {
       note(names.length === 3, 'USB drive (exFAT): only the original and two results', names.join(', '));
     });
     await step('very long name', async () => {
-      const file = path.join(usb, `${'긴'.repeat(245)}.mp4`);
+      const file = path.join(usb, `${'긴'.repeat(250)}.mp4`);
       fs.copyFileSync(clips.silent.file, file);
       const [r] = await runOn([file], 'bitrate-half');
-      note(r.state === '완료' && fs.existsSync(r.output) && media.decodeAll(r.output).ok, 'a 249-letter file name can be saved', `${r.state} name ${r.output ? path.basename(r.output).length : 0} letters "${r.error || r.outMsg}" ${String(r.raw || '').slice(-200)}`);
+      note(r.state === '완료' && fs.existsSync(r.output) && media.decodeAll(r.output).ok, 'a 254-letter file name can be saved', `${r.state} name ${r.output ? path.basename(r.output).length : 0} letters "${r.error || r.outMsg}" ${String(r.raw || '').slice(-200)}`);
     });
     await step('full drive', async () => {
       const small = await mountDisk('V', 64, 'ntfs');
@@ -360,10 +360,17 @@ async function flowGroup() {
       note(!app.hasExited(), 'closing during work asks first');
       const pressed = powershell(`
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        Add-Type 'using System; using System.Runtime.InteropServices; public static class Mouse {
+          [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+          [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+          public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(200); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); } }'
         $A = [System.Windows.Automation.AutomationElement]; $S = [System.Windows.Automation.TreeScope]
         $byPid = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, ${app.child.pid})
         foreach ($w in $A::RootElement.FindAll($S::Subtree, $byPid)) {
-          if ($w.Current.Name -eq '중단하고 닫기' -and $w.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { $w.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; break }
+          if ($w.Current.Name -eq '중단하고 닫기') {
+            $r = $w.Current.BoundingRectangle
+            [Mouse]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); 'pressed'; break
+          }
           if ($w.Current.Name) { "$($w.Current.ControlType.ProgrammaticName):$($w.Current.Name)" }
         }`);
       info(`dialog: ${pressed.out.replace(/\s+/g, ' ').slice(0, 900)} ${pressed.err.slice(0, 300)}`);

@@ -557,33 +557,36 @@ test('TranscodeJob stops after 3 retries and keeps the smallest result when stil
   }
 });
 
-test('target size presets prefer libopenh264 over h264_mf when both are available', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-encoder-pref-'));
-  try {
-    const input = path.join(dir, 'sample.mp4');
-    fs.writeFileSync(input, Buffer.alloc(1024));
-    const output = reserveOutputPath({ dir, baseName: 'sample', ext: '.mp4' });
-    const used = [];
-    const spawnImpl = createFakeSpawn([
-      (proc, args) => {
-        used.push(args[args.indexOf('-c:v') + 1]);
-        fs.writeFileSync(args[args.length - 1], Buffer.alloc(1024));
-        proc.emit('close', 0);
-      },
-    ]);
-    const job = new TranscodeJob({
-      ffmpegBin: 'fake-ffmpeg',
-      input,
-      output,
-      presetKey: 'discord-10mb',
-      duration: 60,
-      encoders: ['h264_mf', 'libopenh264'],
-      spawnImpl,
-    });
-    await job.run();
-    assert.deepEqual(used, ['libopenh264']);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+test('presets that promise a size prefer libopenh264 over h264_mf when both are available', async () => {
+  for (const presetKey of ['discord-10mb', 'bitrate-half']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssak-encoder-pref-'));
+    try {
+      const input = path.join(dir, 'sample.mp4');
+      fs.writeFileSync(input, Buffer.alloc(1024));
+      const output = reserveOutputPath({ dir, baseName: 'sample', ext: '.mp4' });
+      const used = [];
+      const spawnImpl = createFakeSpawn([
+        (proc, args) => {
+          used.push(args[args.indexOf('-c:v') + 1]);
+          fs.writeFileSync(args[args.length - 1], Buffer.alloc(1024));
+          proc.emit('close', 0);
+        },
+      ]);
+      const job = new TranscodeJob({
+        ffmpegBin: 'fake-ffmpeg',
+        input,
+        output,
+        presetKey,
+        duration: 60,
+        inputBitrate: 1000000,
+        encoders: ['h264_mf', 'libopenh264'],
+        spawnImpl,
+      });
+      await job.run();
+      assert.deepEqual(used, ['libopenh264']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -1361,16 +1364,19 @@ test('drives without hard links get the finished file in one move, never a half-
   }
 });
 
-test('half bitrate preset never asks for more than a light source already has', () => {
+test('half bitrate preset asks for half of the source, light sources included', () => {
   const planned = (sourceKbps) => {
     const args = PRESET_MAP['bitrate-half'].buildArgs({ input: 'a.mp4', output: 'b.mp4', inputBitrate: sourceKbps * 1000, enc: 'libopenh264' });
     return { video: parseInt(args[args.indexOf('-b:v') + 1], 10), audio: parseInt(args[args.indexOf('-b:a') + 1], 10) };
   };
-  for (const sourceKbps of [150, 200, 230, 299, 300, 330]) {
+  for (const sourceKbps of [260, 325, 400, 599, 600, 1000]) {
+    const { video, audio } = planned(sourceKbps);
+    assert.ok(Math.abs(video + audio - sourceKbps / 2) <= 1, `${sourceKbps} kbps source got ${video} + ${audio}`);
+  }
+  for (const sourceKbps of [150, 200]) {
     const { video, audio } = planned(sourceKbps);
     assert.ok(video + audio < sourceKbps, `${sourceKbps} kbps source got ${video} + ${audio}`);
   }
   // 보통 영상은 전과 같다.
-  assert.deepEqual(planned(400), { video: 200, audio: 96 });
   assert.deepEqual(planned(4000), { video: 1904, audio: 96 });
 });
